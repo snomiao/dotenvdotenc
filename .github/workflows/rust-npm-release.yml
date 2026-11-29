@@ -1,8 +1,10 @@
 # Build and install test of the Rust port of dede, on the rustify pipeline
 # (https://github.com/snomiao/rustify).
 # From rustify's templates/github/rust-npm-release.yml, with the `publish` and
-# `verify` jobs and the `workflow_call` trigger removed: this workflow cannot
-# publish anything. Releases are still cut by release.yml (semantic-release).
+# `verify` jobs removed: this workflow cannot publish anything. release.yml
+# calls it (`workflow_call`) to build a release, so that a release is tested,
+# built, proven and install-tested exactly as a pull request is; release.yml's
+# own publish job then publishes what this run packed.
 #
 # A pull request builds the binary for every platform, proves on Linux,
 # macOS and Windows that it behaves like dede.ts, packs it with the
@@ -33,6 +35,24 @@ on:
         required: false
         default: latest
         type: string
+  # From release.yml, for the build of a release.
+  workflow_call:
+    inputs:
+      version:
+        description: "Version to build, without a leading v (default: the version in rs/Cargo.toml)"
+        required: false
+        default: ""
+        type: string
+      npm_tag:
+        description: "npm dist-tag the packages are packed for"
+        required: false
+        default: latest
+        type: string
+      publish:
+        description: "Kept from rustify's template, and has no effect here: this file has no publish job. release.yml publishes what this run packed, in a job of its own, since npm checks the filename of the workflow a run starts from."
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   # What `cargo test` holds: scan, upsert, remove, keys and ciphertexts

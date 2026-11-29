@@ -1,32 +1,171 @@
 name: release
+
+# A release is decided by semantic-release from the commits on main, built for
+# every platform, install-tested, and only then tagged and published:
+#
+#   plan     typecheck and tests, then which version would this commit
+#            release? (dry run, nothing is written)
+#   build    rust-npm-release.yml, the same file pull requests run: cargo
+#            test, the Rust `dede` for six platforms, the parity proof on
+#            Linux, macOS and Windows, packed with dede.ts, and installed with
+#            bun and npm on Linux, macOS and Windows
+#   release  semantic-release: the git tag and the GitHub release. It no
+#            longer publishes to npm itself (npmPublish is false in
+#            package.json's "release").
+#   publish  npm: the six platform builds, then `dotenvdotenc`, as build
+#            packed them
+#   verify   install from npm on every OS and run it
+#
+# A pull request does not start this workflow, and a commit that releases
+# nothing stops after plan. `Run workflow` with `rehearse` on runs plan and
+# build only, at a stand-in version, and tags and publishes nothing.
+#
+# If `release`, `publish` or `verify` fails, use "Re-run failed jobs" on this
+# run: a version that is already tagged is published as it was built, and
+# publishing the same version twice is harmless.
+#
+# npm trusted publishing (OIDC, no NPM_TOKEN) is configured for this file,
+# release.yml. Publishing stays in this file's own `publish` job: npm checks
+# the filename of the workflow a run starts from.
+#
+# The build pipeline lives in https://github.com/snomiao/rustify.
+
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      rehearse:
+        description: "Test, build, prove, pack and install-test on every platform, but tag and publish nothing"
+        type: boolean
+        default: false
+
 permissions:
   contents: read
-concurrency: release
+
+# Releases run one at a time. A rehearsal has a group of its own, so it never
+# takes the place of a release that is waiting.
+concurrency:
+  group: ${{ inputs.rehearse && format('rehearse-{0}', github.ref) || 'release' }}
+  cancel-in-progress: false
+
 jobs:
-  release:
+  plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
-      contents: write # tags and GitHub releases
-      issues: write # comment on released issues
-      pull-requests: write # comment on released PRs
-      id-token: write # npm trusted publishing (OIDC), no NPM_TOKEN
+      contents: write # semantic-release checks that it could push the tag
+    outputs:
+      version: ${{ steps.next.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      # No registry-url: its .npmrc would get in the way of OIDC auth. Node 24 ships npm 11 (OIDC needs >= 11.5.1).
+      # No registry-url: its .npmrc would get in the way of semantic-release.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      # What the release ran before publishing, still before anything is built.
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run test
-      - run: npx semantic-release@25
+      - name: Next version (dry run)
+        id: next
+        shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npx semantic-release@25 --dry-run | tee semantic-release.log
+          # semantic-release 25 says "[<time>] [semantic-release] › ℹ  The next
+          # release version is 1.2.3" ("There is no previous release, the next
+          # release version is 1.0.0" the first time). Only that line counts:
+          # the commit messages and release notes it prints are not prefixed
+          # this way.
+          version="$(sed -E 's/\x1b\[[0-9;]*m//g' semantic-release.log \
+            | sed -nE 's/^\[[^]]*\] \[semantic-release\] [^[]*[Tt]he next release version is ([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*)$/\1/p' \
+            | tail -1)"
+          # No version has to come with one of semantic-release's reasons for
+          # releasing nothing, so that a change in its wording stops here
+          # instead of quietly releasing nothing from then on.
+          if [ -z "$version" ] && ! grep -Eq 'no new version is released|a new version won' semantic-release.log; then
+            echo "::error::semantic-release named no next version and gave none of its reasons for releasing nothing; read its output above"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Next version: ${version:-none, nothing to release}"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.version != '' || inputs.rehearse
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rust-npm-release.yml
+    with:
+      version: ${{ needs.plan.outputs.version || format('0.0.0-rehearsal.{0}', github.run_number) }}
+
+  release:
+    needs: [plan, build]
+    if: needs.plan.outputs.version != '' && !inputs.rehearse
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # tags and GitHub releases
+      issues: write # comment on released issues
+      pull-requests: write # comment on released PRs
+    outputs:
+      version: ${{ steps.released.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Semantic release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx semantic-release@25
+      - name: Confirm the release
+        id: released
+        env:
+          PLANNED: ${{ needs.plan.outputs.version }}
+        run: |
+          tags="$(git tag --points-at HEAD)"
+          if echo "$tags" | grep -qx "v$PLANNED"; then
+            echo "version=$PLANNED" >> "$GITHUB_OUTPUT"
+          elif [ -n "$tags" ]; then
+            echo "::error::built v$PLANNED but semantic-release tagged: $tags"
+            exit 1
+          else
+            # main moved on while this run was building; the newer run releases.
+            echo "::notice::no release on this commit"
+          fi
+
+  publish:
+    needs: [build, release]
+    if: needs.release.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # OIDC: npm trusted publishing + provenance
+    steps:
+      # The platform builds first, the package users install last.
+      - uses: snomiao/rustify/actions/publish@releases/v1
+
+  # The same commands as the smoke test in rust-npm-release.yml; keep the two
+  # in step.
+  verify:
+    needs: [build, publish]
+    uses: snomiao/rustify/.github/workflows/rust-npm-verify.yml@releases/v1
+    with:
+      smoke: dede --help
+      smoke-expect: dede enc [--force] [-y]
+      smoke-extra: |
+        [4] [native:linux,darwin] [handback:win32] dede frobnicate => dede enc [--force] [-y]
+        [4] [native:linux,darwin] [handback:win32] dede get => usage: dede get NAME
+        [1] [native:linux,darwin] [handback:win32] dede get RUSTIFY_SMOKE_NO_SUCH_NAME => RUSTIFY_SMOKE_NO_SUCH_NAME not found in
