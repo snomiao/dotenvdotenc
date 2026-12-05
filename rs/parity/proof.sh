@@ -40,6 +40,11 @@
 # (python's pty is for Linux and macOS); a pipe's room is never asked there;
 # and there are no POSIX modes, owners or sticky directories.
 #
+# tty and pipe play a scene that differs again, five times, and fail only if
+# it differs again (rs/parity/steady.py says why, and is checked first). A
+# scene that differed once is not a failure and is not hidden either: its
+# lines, marked "unstable:", are printed below the proof's own line.
+#
 # At the end one line is printed for each that passed, and all of what a
 # failed one wrote. The exit code is 0 only when all of them passed.
 set -u
@@ -82,6 +87,9 @@ esac
 
 node rs/parity.gen.mjs --check || exit 1
 bun rs/vectors.gen.mjs --check || exit 1
+case " $others " in
+  *" tty "* | *" pipe "*) python3 rs/parity/steady.py || exit 1 ;;
+esac
 
 # In $TMPDIR, which macOS's mktemp passes over without a template.
 logs=$(mktemp -d "${TMPDIR:-/tmp}/dede-proof.XXXXXX") || exit 1
@@ -143,7 +151,10 @@ for name in $runs; do
       back=$((back + count))
       ;;
     unit) grep '^test result' "$logs/$name.log" | sed "s/^/$name: /" ;;
-    *) tail -n 1 "$logs/$name.log" | sed "s/^/$name: /" ;;
+    *)
+      tail -n 1 "$logs/$name.log" | sed "s/^/$name: /"
+      grep '^unstable: ' "$logs/$name.log" | sed "s/^/$name: /"
+      ;;
   esac
 done
 if [ "$failed" = 0 ]; then

@@ -1205,6 +1205,23 @@ for (const testCase of recheck.cases) {
   cases.push(testCase);
 }
 
+// ═══════════════════════════ git's own background work ═══════════════════════════
+//
+// After a commit git starts `git maintenance run --auto` and does not wait
+// for it. In a case's repository that is a process of git's at work beside
+// the command, and after it, while the case's directory is listed, compared
+// and removed; and what it does there changes from one git to the next. No
+// case is about it, so every case that makes a repository switches it off
+// first, in the HOME of its own that the runner gives it: one line that the
+// shell writes itself (no process to start, which Windows takes its time
+// over), before any other line can write to that file. As settings in that
+// file and not as GIT_CONFIG_COUNT or GIT_CONFIG_PARAMETERS in the
+// environment: those move what git reads, and the binary hands back when
+// they are set (rs/src/repo.rs MOVING_VARIABLES). rs/parity/steady.py says
+// what git's background work did to the other proofs on CI's macOS.
+const CALM_GIT = `printf '[maintenance]\\n\\tauto = false\\n[gc]\\n\\tauto = 0\\n' > "$HOME/.gitconfig"`;
+for (const c of cases) if ((c.setup || []).some((line) => /\bgit\b[^|;&]*\binit\b/.test(line))) c.setup = [CALM_GIT, ...c.setup];
+
 // ═══════════════════════════ systems ═══════════════════════════
 //
 // The same cases run on Linux, macOS and Windows: rustify's parity runner

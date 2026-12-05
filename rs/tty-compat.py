@@ -21,6 +21,11 @@ NO_COLOR or FORCE_COLOR decides. Scenes under several TERM values hold that.
 
 Everything happens in a temp directory with its own HOME; the keys are made
 on the spot by dede.ts and thrown away with it.
+
+A scene that differs is played again five times, and fails the proof only if
+it differs again: what the binary does differently, it does every time. A
+scene that differed once and not again is reported as such, on lines that
+start with "unstable:", with what differed (rs/parity/steady.py says why).
 """
 
 import os
@@ -28,10 +33,15 @@ import pty
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "parity"))
+from steady import CALM_GIT, REPEATS, copy_repository, judge  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(REPO, "rs/target/release/dotenvdotenc")
@@ -77,6 +87,19 @@ def on_a_terminal(command, cwd, answer=None, terminals=("in", "out", "err"), env
     # nothing in 20 of 20 tries on macOS 27. With the handle held (or as a
     # controlling terminal), its exit waits until the line has been read.
     # Linux keeps the line either way. CI on macOS lost scenes' output so.
+    #
+    # Holding it keeps what was written; it still has to be read. Only a wait
+    # that began after the command was seen to have ended, and found nothing,
+    # shows that all of it has been: the look at the command comes before
+    # that wait. It used to come after a wait, and the loop ended there: what
+    # the command wrote between the two, on the terminal or into a pipe, was
+    # never read. A command that prints a line and ends fits into that gap
+    # whenever this process does not get to run for a moment (on Linux, for
+    # a command that prints 0.12 s after its start: with the gap stretched
+    # to 50 ms, 20 of 20 runs came back empty; on a busy machine with
+    # nothing stretched, 1 of 20). CI on macOS lost a scene's output so in
+    # both attempts of one release run, once the TypeScript's into a pipe
+    # and once the binary's on the terminal (rs/parity/steady.py).
     readers = {master: b""}
     for pipe in (process.stdout, process.stderr):
         if pipe is not None:
@@ -84,10 +107,14 @@ def on_a_terminal(command, cwd, answer=None, terminals=("in", "out", "err"), env
     typed = answer is None
     open_fds = set(readers)
     deadline = time.time() + 120
+    ended = False
     while open_fds and time.time() < deadline:
         ready, _, _ = select.select(list(open_fds), [], [], 0.1)
-        if not ready and process.poll() is not None:
-            break
+        if not ready:
+            if ended:
+                break
+            ended = process.poll() is not None
+            continue
         for fd in ready:
             try:
                 data = os.read(fd, 65536)
@@ -100,6 +127,13 @@ def on_a_terminal(command, cwd, answer=None, terminals=("in", "out", "err"), env
             if not typed and b"[y/N] " in readers[master]:
                 os.write(master, answer)
                 typed = True
+    if process.poll() is None and time.time() >= deadline:
+        # Still running after two minutes: it is in a session of its own, so
+        # this ends it and what it started. Its exit code then says so.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            process.kill()
     code = process.wait()
     os.close(slave)
     os.close(master)
@@ -111,7 +145,7 @@ def template():
     """A repository with files in several states, made with dede.ts."""
     base = os.path.join(WORK, "template")
     os.makedirs(base)
-    sh("git init -q -b main && git config --global user.name Tty && git config --global user.email tty@example.com", base)
+    sh(CALM_GIT + " && git init -q -b main && git config --global user.name Tty && git config --global user.email tty@example.com", base)
     open(os.path.join(base, ".gitignore"), "w").write(".env*\n!.env*.enc\n")
     open(os.path.join(base, ".env.prod"), "w").write("API_KEY=dummy-1\nNAME=\"hello world\"\n")
     open(os.path.join(base, ".env.stage"), "w").write("A=1\n")
@@ -206,37 +240,58 @@ SCENES += [
 BACK_ON_MACOS = {"get into a pipe, errors to the terminal"}
 
 
+def play(base, number, scene, run):
+    """One scene, once: each implementation and the stand-in in a copy of the
+    template of its own (`run` 0 is the first time, the others the times
+    after a difference). Returns what each implementation did, and whether
+    the binary handed the scene back."""
+    what, arguments, answer, terminals, variables, _ = scene
+    place = lambda name: os.path.join(WORK, f"{number}-{name}" if run == 0 else f"{number}.{run}-{name}")
+    seen = {}
+    env = {**ENV, **variables}
+    for name, command in IMPLEMENTATIONS.items():
+        cwd = place(name)
+        copy_repository(base, cwd)
+        code, output = on_a_terminal(command + arguments, cwd, answer, terminals, env)
+        log = subprocess.run("git log --format=%s && git status --porcelain", shell=True, cwd=cwd, env=ENV, capture_output=True).stdout
+        seen[name] = (code, output, log)
+    cwd = place("stand-in")
+    copy_repository(base, cwd)
+    reached = any(MARKER in part for part in on_a_terminal(STAND_IN_RUN + arguments, cwd, answer, terminals, env)[1])
+    return seen, reached
+
+
 def main():
     base = template()
     failed = 0
-    for number, (what, arguments, answer, terminals, variables, handed_back) in enumerate(SCENES, 1):
+    once = 0
+    for number, scene in enumerate(SCENES, 1):
+        what, handed_back = scene[0], scene[5]
         if sys.platform == "darwin" and what in BACK_ON_MACOS:
             handed_back = BACK
-        seen = {}
-        env = {**ENV, **variables}
-        for name, command in IMPLEMENTATIONS.items():
-            cwd = os.path.join(WORK, f"{number}-{name}")
-            shutil.copytree(base, cwd, symlinks=True)
-            code, output = on_a_terminal(command + arguments, cwd, answer, terminals, env)
-            log = subprocess.run("git log --format=%s && git status --porcelain", shell=True, cwd=cwd, env=ENV, capture_output=True).stdout
-            seen[name] = (code, output, log)
-        cwd = os.path.join(WORK, f"{number}-stand-in")
-        shutil.copytree(base, cwd, symlinks=True)
-        reached = any(MARKER in part for part in on_a_terminal(STAND_IN_RUN + arguments, cwd, answer, terminals, env)[1])
-        if seen["TypeScript"] == seen["Rust"] and reached == handed_back:
+        differs = lambda result: result[0]["TypeScript"] != result[0]["Rust"] or result[1] != handed_back
+        verdict, (seen, reached), again = judge(lambda run: play(base, number, scene, run), differs)
+        if verdict == "same":
             code, output, _ = seen["Rust"]
             print(f"ok {number} - {what}: exit {code}, {sum(map(len, output))} bytes, {'red' if any(b'[31m' in part for part in output) else 'plain'} errors, {'handed back' if reached else 'answered by the binary'}")
-        else:
+            continue
+        lines = []
+        if reached != handed_back:
+            lines.append(f"    the binary {'handed it back' if reached else 'answered it'}; the scene says it {'goes back' if handed_back else 'is answered by the binary'}")
+        for name, (code, output, log) in seen.items():
+            lines += [f"    {name}: exit {code}", f"      {output!r}", f"      {log!r}"]
+        if verdict == "differs":
             failed += 1
-            print(f"DIFFER {number} - {what}")
-            if reached != handed_back:
-                print(f"    the binary {'handed it back' if reached else 'answered it'}; the scene says it {'goes back' if handed_back else 'is answered by the binary'}")
-            for name, (code, output, log) in seen.items():
-                print(f"    {name}: exit {code}\n      {output!r}\n      {log!r}")
+            print(f"DIFFER {number} - {what} (the first time, and {again} of the {REPEATS} times it was played again; the first time:)")
+            print("\n".join(lines))
+        else:
+            once += 1
+            for line in [f"{number} - {what}: differed the first time and none of the {REPEATS} times it was played again; the first time:"] + lines:
+                print("unstable: " + line)
     shutil.rmtree(WORK, ignore_errors=True)
     if failed:
         sys.exit(f"{failed} of {len(SCENES)} scenes differ")
-    print(f"all {len(SCENES)} scenes are the same on a terminal, and handed back where they say so")
+    print(f"all {len(SCENES)} scenes are the same on a terminal, and handed back where they say so" + (f"; {once} differed once and not again when played {REPEATS} more times" if once else ""))
 
 
 main()

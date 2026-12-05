@@ -91,6 +91,11 @@ scene() {
   for impl in ts rs stand-in; do
     S="$WORK/$count-$impl"
     mkdir -p "$S/cwd" "$S/home"
+    # No background work of git's in the scene: after a commit git starts
+    # `git maintenance run --auto` and does not wait for it, and the scene's
+    # .git is listed below (rs/parity/steady.py says more). Written before
+    # the scene is made, which may add to the file.
+    printf '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n' > "$S/home/.gitconfig"
     (cd "$S/cwd" && HOME="$S/home" GIT_CONFIG_NOSYSTEM=1 sh -c "git init -q -b main && printf '.env*\\n!.env*.enc\\n' > .gitignore && $make") > "$S/setup.log" 2>&1 || broken "making the scene"
     # git refuses a repository of another user; this one is shared on purpose.
     printf '[safe]\n\tdirectory = *\n' >> "$S/home/.gitconfig"

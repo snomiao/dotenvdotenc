@@ -27,6 +27,12 @@ The scene of a pipe made larger with F_SETPIPE_SZ is Linux's alone.
 
 Everything happens in a temp directory with its own HOME; the key is a
 throwaway (the digit 1 sixty-four times, made here).
+
+A scene that differs is played again five times, and fails the proof only if
+it differs again: what the binary does differently, it does every time, and
+how much bun gets out before it exits is not always the same. A scene that
+differed once and not again is reported as such, on lines that start with
+"unstable:", with what differed (rs/parity/steady.py says why).
 """
 
 import fcntl
@@ -38,6 +44,10 @@ import subprocess
 import sys
 import tempfile
 import time
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "parity"))
+from steady import CALM_GIT, REPEATS, copy_repository, judge  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BIN = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else os.path.join(REPO, "rs/target/release/dotenvdotenc")
@@ -70,7 +80,7 @@ def template():
     base = os.path.join(WORK, "template")
     os.makedirs(base)
     run = lambda line: subprocess.run(line, shell=True, cwd=base, env=ENV, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    run("git init -q -b main && git config --global user.name Pipe && git config --global user.email pipe@example.com")
+    run(CALM_GIT + " && git init -q -b main && git config --global user.name Pipe && git config --global user.email pipe@example.com")
     open(os.path.join(base, ".gitignore"), "w").write(".env*\n!.env*.enc\n")
     open(os.path.join(base, ".env.prod"), "w").write("".join(f"V{n}={'v' * n}\n" for n in SIZES))
     run("bun --no-env-file " + os.path.join(REPO, "dede.ts") + " enc .env.prod && rm .env.prod")
@@ -142,42 +152,63 @@ SCENES = [
 LINUX = sys.platform.startswith("linux")
 
 
+def play(base, number, scene, run):
+    """One scene, once: each implementation and the stand-in in a copy of the
+    template of its own (`run` 0 is the first time, the others the times
+    after a difference). Returns what each implementation did, and whether
+    the binary handed the scene back."""
+    _, size, kind, options, _ = scene
+    place = lambda name: os.path.join(WORK, f"{number}-{name}" if run == 0 else f"{number}.{run}-{name}")
+    seen = {}
+    for name, command in IMPLEMENTATIONS.items():
+        cwd = place(name)
+        copy_repository(base, cwd)
+        seen[name] = into(kind, command + ["get", f"V{size}"], cwd, **options)
+    cwd = place("stand-in")
+    copy_repository(base, cwd)
+    reached = MARKER in into(kind, STAND_IN_RUN + ["get", f"V{size}"], cwd, **options)[1]
+    return seen, reached
+
+
 def main():
     if not LINUX and sys.platform != "darwin":
         sys.exit("pipe-compat.py: Linux and macOS only")
     base = template()
     failed = 0
     skipped = 0
-    for number, (what, size, kind, options, handed_back) in enumerate(SCENES, 1):
+    once = 0
+    for number, scene in enumerate(SCENES, 1):
+        what, options, handed_back = scene[0], scene[3], scene[4]
         if not LINUX:
             if "capacity" in options:
                 skipped += 1
                 print(f"skip {number} - {what}: F_SETPIPE_SZ is Linux's")
                 continue
             handed_back = BACK
-        seen = {}
-        for name, command in IMPLEMENTATIONS.items():
-            cwd = os.path.join(WORK, f"{number}-{name}")
-            shutil.copytree(base, cwd, symlinks=True)
-            seen[name] = into(kind, command + ["get", f"V{size}"], cwd, **options)
-        cwd = os.path.join(WORK, f"{number}-stand-in")
-        shutil.copytree(base, cwd, symlinks=True)
-        reached = MARKER in into(kind, STAND_IN_RUN + ["get", f"V{size}"], cwd, **options)[1]
-        if seen["TypeScript"] == seen["Rust"] and reached == handed_back:
+        differs = lambda result: result[0]["TypeScript"] != result[0]["Rust"] or result[1] != handed_back
+        verdict, (seen, reached), again = judge(lambda run: play(base, number, scene, run), differs)
+        if verdict == "same":
             code, data, _ = seen["Rust"]
             print(f"ok {number} - {what}: exit {code}, {len(data)} bytes, {'handed back' if reached else 'answered by the binary'}")
-        else:
+            continue
+        lines = []
+        if reached != handed_back:
+            lines.append(f"    the binary {'handed it back' if reached else 'answered it'}; the scene says it {'goes back' if handed_back else 'is answered by the binary'}")
+        for name, (code, data, err) in seen.items():
+            lines.append(f"    {name}: exit {code}, {len(data)} bytes ({hashlib.sha256(data).hexdigest()[:16]}), stderr {err[:300]!r}")
+        if verdict == "differs":
             failed += 1
-            print(f"DIFFER {number} - {what}")
-            if reached != handed_back:
-                print(f"    the binary {'handed it back' if reached else 'answered it'}; the scene says it {'goes back' if handed_back else 'is answered by the binary'}")
-            for name, (code, data, err) in seen.items():
-                print(f"    {name}: exit {code}, {len(data)} bytes ({hashlib.sha256(data).hexdigest()[:16]}), stderr {err[:300]!r}")
+            print(f"DIFFER {number} - {what} (the first time, and {again} of the {REPEATS} times it was played again; the first time:)")
+            print("\n".join(lines))
+        else:
+            once += 1
+            for line in [f"{number} - {what}: differed the first time and none of the {REPEATS} times it was played again; the first time:"] + lines:
+                print("unstable: " + line)
     shutil.rmtree(WORK, ignore_errors=True)
     ran = len(SCENES) - skipped
     if failed:
         sys.exit(f"{failed} of {ran} scenes differ")
-    print(f"all {ran} scenes print the same into a pipe or a socket, and are handed back where they say so{'' if LINUX else ' (every one on macOS)'}")
+    print(f"all {ran} scenes print the same into a pipe or a socket, and are handed back where they say so{'' if LINUX else ' (every one on macOS)'}" + (f"; {once} differed once and not again when played {REPEATS} more times" if once else ""))
 
 
 main()

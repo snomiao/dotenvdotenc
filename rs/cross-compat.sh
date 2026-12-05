@@ -29,6 +29,10 @@ export HOME="$WORK/home" XDG_CONFIG_HOME="$WORK/home/.config" XDG_CACHE_HOME="$W
 # the throwaway HOME: keep the keys in .env.keys.
 export DOTENVX_NO_NATIVE=true
 mkdir -p "$HOME"
+# No background work of git's in these repositories: after a commit git starts
+# `git maintenance run --auto` and does not wait for it (rs/parity/steady.py
+# says what that did to the other proofs, and why it is switched off so).
+git config --global maintenance.auto false && git config --global gc.auto 0
 git config --global user.name Cross && git config --global user.email cross@example.com
 
 ts() { bun "$REPO/dede.ts" "$@"; }
