@@ -25,11 +25,19 @@ works too. dede adds only what dotenvx lacks for two files: keep them in sync, r
 
 ```sh
 bun add -d github:snomiao/dotenvdotenc#<commit>   # per repo (hooks use this)
-bun add -g github:snomiao/dotenvdotenc            # optional: `dede` on your PATH
+bun add -g dotenvdotenc                           # optional: `dede` on your PATH
 dede setup                                        # .gitignore rules + pre-commit hook
 ```
 
 Requires Bun. Without a global install, use `bunx dede …` or `node_modules/.bin/dede …`.
+
+Installed from npm (`bun add -g dotenvdotenc`, or `bun add -d dotenvdotenc` in a
+repo), `dede` is a native binary: the install picks the build for Linux, macOS
+or Windows, x64 or arm64. On Linux and macOS it answers every command itself,
+in about 9 ms instead of 180. On Windows, and in a few cases elsewhere (`enc`
+asking its question on a terminal, glob arguments), it runs the TypeScript as
+before, which is why Bun is still required. Installed from GitHub, `dede` is
+the TypeScript.
 
 ## Commands
 
