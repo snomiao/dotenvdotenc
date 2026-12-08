@@ -109,3 +109,15 @@ jobs:
         [4] [native:linux,darwin] [handback:win32] dede frobnicate => dede enc [--force] [-y]
         [4] [native:linux,darwin] [handback:win32] dede get => usage: dede get NAME
         [1] [native:linux,darwin] [handback:win32] dede get RUSTIFY_SMOKE_NO_SUCH_NAME => RUSTIFY_SMOKE_NO_SUCH_NAME not found in
+      # On a machine with node and no bun, and on one with bun and no node.
+      # The launcher starts with `#!/usr/bin/env node`. On Linux and macOS the
+      # binary answers these itself; on Windows it hands every invocation back
+      # to dede.ts, which is TypeScript and needs bun, so there it says so.
+      smoke-node-only: |
+        [on:linux,darwin] dede --help => dede enc [--force] [-y]
+        [on:win32] [127] dede --help => dede needs bun for --help: https://bun.sh
+        [on:linux,darwin] [4] [native] dede get => usage: dede get NAME
+        [on:win32] [127] [handback] dede get => dede needs bun for get: https://bun.sh
+      smoke-bun-only: |
+        dede --help => dede enc [--force] [-y]
+        [4] [native:linux,darwin] [handback:win32] dede get => usage: dede get NAME
