@@ -1214,6 +1214,10 @@ prune("the key in the environment", [], { files: IN_SYNC, keys: "_LOCAL=1", setu
 prune("the .enc never committed, no commit at all", [], { files: IN_SYNC, setup: [K1] });
 prune("the .enc staged, not committed", [], { files: IN_SYNC, setup: [IDENT, "git add .env.local.enc", K1] });
 prune("the .enc in sync but not the one at HEAD", [], { files: { ...IN_SYNC, ".env.local.enc": PULLED_ENC, "fresh.enc": LOCAL_ENC }, setup: [IDENT, COMMIT(".env.local.enc"), "mv fresh.enc .env.local.enc", K1] });
+prune("the plaintext is not gitignored", [], { repo: ".env.keys\n", files: IN_SYNC, setup: [IDENT, COMMIT(".env.local.enc"), K1], after: [...PRUNED, "git status --porcelain"] });
+prune("--dry-run, the plaintext is not gitignored", ["--dry-run"], { repo: ".env.keys\n", files: IN_SYNC, setup: [IDENT, COMMIT(".env.local.enc"), K1] });
+prune("a negated rule un-ignores the plaintext", [], { repo: `${IGNORE}!.env.local\n`, files: IN_SYNC, setup: [IDENT, COMMIT(".env.local.enc"), K1], after: [...PRUNED, "git status --porcelain"] });
+prune("one of two not gitignored: nothing deleted", [], { repo: ".env.production\n.env.keys\n", files: TWO_SYNCED, setup: TWO_COMMITTED });
 prune("unmanaged files, keys files and committed plaintext stay", [], {
   repo: "",
   files: { ...IN_SYNC, ".gitignore": IGNORE, ".env.staging": "S=1\n", ".env.machine.local": "M=1\n", ".env.keys.backup": "X=1\n", ".env.example": "API_KEY=\n", ".env.shared": "PUBLIC=1\n" },

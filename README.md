@@ -91,8 +91,9 @@ assignment wins. It prints a secret, so pipe it into a command rather than to a 
 ## Deleting plaintext (`dede prune`)
 
 `dede prune` deletes the plaintext side of each pair in this directory (or of the files and globs
-named), but only a file that `dede dec` can restore exactly:
+named), but only a gitignored file that `dede dec` can restore exactly:
 
+- it is gitignored, so deleting it changes nothing git tracks or shows as untracked;
 - it is in sync with its `.enc`: the `.enc` decrypts, with a key you hold, to the same values and
   comments (what `dede status` shows as `✓ in sync`), and
 - that `.enc` is the one committed at `HEAD` (not untracked, not only staged, not changed since), so
@@ -111,6 +112,7 @@ dede prune .env.prod   # only this pair (globs work too; naming .env.prod.enc me
 |---|---|
 | edits not encrypted yet, a pulled `.enc` not decrypted yet, both sides changed but mergeable | 1 |
 | the `.enc` not committed, or different from `HEAD` (commit it first) | 1 |
+| the plaintext not gitignored (e.g. a `!.env` rule; run `dede setup`) | 1 |
 | a named file without an `.enc`, a named file that is not there, a file that cannot be read | 1 |
 | the same key changed on both sides, or never synced here and different | 2 |
 | no private key, a wrong key, or a value that does not decrypt | 3 |
@@ -118,8 +120,8 @@ dede prune .env.prod   # only this pair (globs work too; naming .env.prod.enc me
 
 With several refusals the exit code is the highest. Never deleted: `.env.keys` and keys files
 (`.env.keys.<name>`, skipped in default and glob runs), `.enc` files, plaintext without an `.enc`
-twin (such as machine-local `*.local` files), committed plaintext, and anything outside the
-repository the command runs in. A symlinked plaintext file is handled as by every other command:
+twin (such as machine-local `*.local` files), committed plaintext, plaintext that is not gitignored,
+and anything outside the repository the command runs in. A symlinked plaintext file is handled as by every other command:
 skipped in default and glob runs, refused when named, so neither a link nor its target is ever
 deleted. Apart from the deletions prune writes nothing, not even the sync record. `--dry-run` is
 prune's alone: `enc`, `dec` and the other commands that take files refuse it as a file name rather

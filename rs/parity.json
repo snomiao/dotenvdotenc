@@ -20670,6 +20670,111 @@
    "handback": "prune is answered by dede.ts: it deletes files, and only dede.ts decides what is safe to delete"
   },
   {
+   "name": "prune: the plaintext is not gitignored",
+   "args": [
+    "prune"
+   ],
+   "files": {
+    ".gitignore": ".env.keys\n",
+    ".env.local": "# api\nAPI_KEY=dummy-1\nNAME=\"hello world\"\n",
+    ".env.local.enc": "#/-------------------[DOTENV_PUBLIC_KEY]--------------------/\n#/            public-key encryption for .env files          /\n#/       [how it works](https://dotenvx.com/encryption)     /\n#/----------------------------------------------------------/\nDOTENV_PUBLIC_KEY_LOCAL=\"034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa\"\n\n# api\nAPI_KEY=encrypted:BDehdf/TJl7XKLOpS2zOzQELmJtqvUSBqhGw0Cg7pnru7Afwuu/rYB3YvswFnmV+P7dT+ZYsOT7N15r3pWXCamatVWYTgb2tw44wRGDWx5yHIlPjuUq8GSwGSOsyC658/T1+WqwRrBU=\nNAME=\"encrypted:BDhDmH+qECjl88JBM2O9gyNQa68IQ2V70PuB6Z843MN0bfovCACWgnCPkWeSD2qMrzn1W1bnQZAz0xSbJ1fkNF0soWtgBi5pkQirgWJOIWAdNMcm34RLE0HB+Xgg/euATWij3ht2rGkTcD+7\"\n",
+    "state.fixture": "{\n  \".env.local\": {\n    \"plain\": \"10e27778cbc5aed08467c70bcd900ddadee6d88614d77982258351637128bfca\",\n    \"enc\": \"2b3543dad1f3b6d170b3defe9f9487dc094362d6df6f0aace6d4901d2c424aee\",\n    \"salt\": \"000102030405060708090a0b0c0d0e0f\",\n    \"keys\": {\n      \"API_KEY\": \"370aad9b2bb3b7f8f851c2ec\",\n      \"NAME\": \"d192fbc5017851fa6ebf1cf4\"\n    },\n    \"notes\": \"3f929c751076e3fd5a17283b\"\n  }\n}\n"
+   },
+   "setup": [
+    "printf '[maintenance]\\n\\tauto = false\\n[gc]\\n\\tauto = 0\\n' > \"$HOME/.gitconfig\"",
+    "git init -q -b main",
+    "mkdir -p .git/dotenvdotenc && mv state.fixture .git/dotenvdotenc/state.json",
+    "git config --global user.name Parity && git config --global user.email parity@example.com",
+    "git add .env.local.enc && git commit -q -m enc",
+    "{ printf 'DOTENV_PRIVATE_KEY_LOCAL=%s\\n' \"$(printf %064d 0 | tr 0 1)\"; } > .env.keys"
+   ],
+   "after": [
+    "ls -A | grep -v '^\\.git$' | node <REPO>/rs/parity/files.mjs stat '%a %F %n'",
+    "cat .git/dotenvdotenc/state.json 2>&1",
+    "git status --porcelain"
+   ],
+   "handback": "prune is answered by dede.ts: it deletes files, and only dede.ts decides what is safe to delete"
+  },
+  {
+   "name": "prune: --dry-run, the plaintext is not gitignored",
+   "args": [
+    "prune",
+    "--dry-run"
+   ],
+   "files": {
+    ".gitignore": ".env.keys\n",
+    ".env.local": "# api\nAPI_KEY=dummy-1\nNAME=\"hello world\"\n",
+    ".env.local.enc": "#/-------------------[DOTENV_PUBLIC_KEY]--------------------/\n#/            public-key encryption for .env files          /\n#/       [how it works](https://dotenvx.com/encryption)     /\n#/----------------------------------------------------------/\nDOTENV_PUBLIC_KEY_LOCAL=\"034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa\"\n\n# api\nAPI_KEY=encrypted:BDehdf/TJl7XKLOpS2zOzQELmJtqvUSBqhGw0Cg7pnru7Afwuu/rYB3YvswFnmV+P7dT+ZYsOT7N15r3pWXCamatVWYTgb2tw44wRGDWx5yHIlPjuUq8GSwGSOsyC658/T1+WqwRrBU=\nNAME=\"encrypted:BDhDmH+qECjl88JBM2O9gyNQa68IQ2V70PuB6Z843MN0bfovCACWgnCPkWeSD2qMrzn1W1bnQZAz0xSbJ1fkNF0soWtgBi5pkQirgWJOIWAdNMcm34RLE0HB+Xgg/euATWij3ht2rGkTcD+7\"\n",
+    "state.fixture": "{\n  \".env.local\": {\n    \"plain\": \"10e27778cbc5aed08467c70bcd900ddadee6d88614d77982258351637128bfca\",\n    \"enc\": \"2b3543dad1f3b6d170b3defe9f9487dc094362d6df6f0aace6d4901d2c424aee\",\n    \"salt\": \"000102030405060708090a0b0c0d0e0f\",\n    \"keys\": {\n      \"API_KEY\": \"370aad9b2bb3b7f8f851c2ec\",\n      \"NAME\": \"d192fbc5017851fa6ebf1cf4\"\n    },\n    \"notes\": \"3f929c751076e3fd5a17283b\"\n  }\n}\n"
+   },
+   "setup": [
+    "printf '[maintenance]\\n\\tauto = false\\n[gc]\\n\\tauto = 0\\n' > \"$HOME/.gitconfig\"",
+    "git init -q -b main",
+    "mkdir -p .git/dotenvdotenc && mv state.fixture .git/dotenvdotenc/state.json",
+    "git config --global user.name Parity && git config --global user.email parity@example.com",
+    "git add .env.local.enc && git commit -q -m enc",
+    "{ printf 'DOTENV_PRIVATE_KEY_LOCAL=%s\\n' \"$(printf %064d 0 | tr 0 1)\"; } > .env.keys"
+   ],
+   "after": [
+    "ls -A | grep -v '^\\.git$' | node <REPO>/rs/parity/files.mjs stat '%a %F %n'",
+    "cat .git/dotenvdotenc/state.json 2>&1"
+   ],
+   "handback": "prune is answered by dede.ts: it deletes files, and only dede.ts decides what is safe to delete"
+  },
+  {
+   "name": "prune: a negated rule un-ignores the plaintext",
+   "args": [
+    "prune"
+   ],
+   "files": {
+    ".gitignore": ".env*\n!.env*.enc\n!.env.local\n",
+    ".env.local": "# api\nAPI_KEY=dummy-1\nNAME=\"hello world\"\n",
+    ".env.local.enc": "#/-------------------[DOTENV_PUBLIC_KEY]--------------------/\n#/            public-key encryption for .env files          /\n#/       [how it works](https://dotenvx.com/encryption)     /\n#/----------------------------------------------------------/\nDOTENV_PUBLIC_KEY_LOCAL=\"034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa\"\n\n# api\nAPI_KEY=encrypted:BDehdf/TJl7XKLOpS2zOzQELmJtqvUSBqhGw0Cg7pnru7Afwuu/rYB3YvswFnmV+P7dT+ZYsOT7N15r3pWXCamatVWYTgb2tw44wRGDWx5yHIlPjuUq8GSwGSOsyC658/T1+WqwRrBU=\nNAME=\"encrypted:BDhDmH+qECjl88JBM2O9gyNQa68IQ2V70PuB6Z843MN0bfovCACWgnCPkWeSD2qMrzn1W1bnQZAz0xSbJ1fkNF0soWtgBi5pkQirgWJOIWAdNMcm34RLE0HB+Xgg/euATWij3ht2rGkTcD+7\"\n",
+    "state.fixture": "{\n  \".env.local\": {\n    \"plain\": \"10e27778cbc5aed08467c70bcd900ddadee6d88614d77982258351637128bfca\",\n    \"enc\": \"2b3543dad1f3b6d170b3defe9f9487dc094362d6df6f0aace6d4901d2c424aee\",\n    \"salt\": \"000102030405060708090a0b0c0d0e0f\",\n    \"keys\": {\n      \"API_KEY\": \"370aad9b2bb3b7f8f851c2ec\",\n      \"NAME\": \"d192fbc5017851fa6ebf1cf4\"\n    },\n    \"notes\": \"3f929c751076e3fd5a17283b\"\n  }\n}\n"
+   },
+   "setup": [
+    "printf '[maintenance]\\n\\tauto = false\\n[gc]\\n\\tauto = 0\\n' > \"$HOME/.gitconfig\"",
+    "git init -q -b main",
+    "mkdir -p .git/dotenvdotenc && mv state.fixture .git/dotenvdotenc/state.json",
+    "git config --global user.name Parity && git config --global user.email parity@example.com",
+    "git add .env.local.enc && git commit -q -m enc",
+    "{ printf 'DOTENV_PRIVATE_KEY_LOCAL=%s\\n' \"$(printf %064d 0 | tr 0 1)\"; } > .env.keys"
+   ],
+   "after": [
+    "ls -A | grep -v '^\\.git$' | node <REPO>/rs/parity/files.mjs stat '%a %F %n'",
+    "cat .git/dotenvdotenc/state.json 2>&1",
+    "git status --porcelain"
+   ],
+   "handback": "prune is answered by dede.ts: it deletes files, and only dede.ts decides what is safe to delete"
+  },
+  {
+   "name": "prune: one of two not gitignored: nothing deleted",
+   "args": [
+    "prune"
+   ],
+   "files": {
+    ".gitignore": ".env.production\n.env.keys\n",
+    ".env.local": "# api\nAPI_KEY=dummy-1\nNAME=\"hello world\"\n",
+    ".env.local.enc": "#/-------------------[DOTENV_PUBLIC_KEY]--------------------/\n#/            public-key encryption for .env files          /\n#/       [how it works](https://dotenvx.com/encryption)     /\n#/----------------------------------------------------------/\nDOTENV_PUBLIC_KEY_LOCAL=\"034f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa\"\n\n# api\nAPI_KEY=encrypted:BDehdf/TJl7XKLOpS2zOzQELmJtqvUSBqhGw0Cg7pnru7Afwuu/rYB3YvswFnmV+P7dT+ZYsOT7N15r3pWXCamatVWYTgb2tw44wRGDWx5yHIlPjuUq8GSwGSOsyC658/T1+WqwRrBU=\nNAME=\"encrypted:BDhDmH+qECjl88JBM2O9gyNQa68IQ2V70PuB6Z843MN0bfovCACWgnCPkWeSD2qMrzn1W1bnQZAz0xSbJ1fkNF0soWtgBi5pkQirgWJOIWAdNMcm34RLE0HB+Xgg/euATWij3ht2rGkTcD+7\"\n",
+    ".env.production": "API_KEY=dummy-prod\nURL=https://example.test/x?y=1\n",
+    ".env.production.enc": "#/-------------------[DOTENV_PUBLIC_KEY]--------------------/\n#/            public-key encryption for .env files          /\n#/       [how it works](https://dotenvx.com/encryption)     /\n#/----------------------------------------------------------/\nDOTENV_PUBLIC_KEY_PRODUCTION=\"02466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27\"\n\nAPI_KEY=encrypted:BFjb1md8QOpAWzvWe7sB6BKlAeMO/mHMTX2iaFm2TbIfnuFgHUyX9myMXrJaVsfIXhuzDyIT4f31rWw5BX6uHclSamDWJANYwOWPOBQKKrbpJ48NEsbc/dLRfktyVihgrrt5jxlgUBe2BcY=\nURL=encrypted:BCvoebJb3GztyJ17cYlTRvd98tWfeR+Z1QH6YpQ/RL39xzIwmf1G7GqoGdHwQTejEXjMu2zAnaw6nD2J8NqKtJu/1mt6km/9APjuFLxo+pzc63qMOY9yY4hGAml/0MlDSxkzZCH8gz1LjM29gYqIHcq4Il2+FTtwueXD\n",
+    "state.fixture": "{\n  \".env.local\": {\n    \"plain\": \"10e27778cbc5aed08467c70bcd900ddadee6d88614d77982258351637128bfca\",\n    \"enc\": \"2b3543dad1f3b6d170b3defe9f9487dc094362d6df6f0aace6d4901d2c424aee\",\n    \"salt\": \"000102030405060708090a0b0c0d0e0f\",\n    \"keys\": {\n      \"API_KEY\": \"370aad9b2bb3b7f8f851c2ec\",\n      \"NAME\": \"d192fbc5017851fa6ebf1cf4\"\n    },\n    \"notes\": \"3f929c751076e3fd5a17283b\"\n  },\n  \".env.production\": {\n    \"plain\": \"82198062cb94036b30fdf9b5d4008dc0fa0a8ed680558c058ed2d0823c79bea4\",\n    \"enc\": \"78694ac2073d8b63d596c2c02d192bae34fa6c0d3005db4a92a1337200416bf8\",\n    \"salt\": \"000102030405060708090a0b0c0d0e0f\",\n    \"keys\": {\n      \"API_KEY\": \"85441d1022f2e5bd2a2c7c6f\",\n      \"URL\": \"208a25fc3585b3eb9150f910\"\n    },\n    \"notes\": \"798a9665a1349589b86639d5\"\n  }\n}\n"
+   },
+   "setup": [
+    "printf '[maintenance]\\n\\tauto = false\\n[gc]\\n\\tauto = 0\\n' > \"$HOME/.gitconfig\"",
+    "git init -q -b main",
+    "mkdir -p .git/dotenvdotenc && mv state.fixture .git/dotenvdotenc/state.json",
+    "git config --global user.name Parity && git config --global user.email parity@example.com",
+    "git add .env.local.enc .env.production.enc && git commit -q -m enc",
+    "{ printf 'DOTENV_PRIVATE_KEY_LOCAL=%s\\n' \"$(printf %064d 0 | tr 0 1)\"; printf 'DOTENV_PRIVATE_KEY_PRODUCTION=%s\\n' \"$(printf %064d 0 | tr 0 2)\"; } > .env.keys"
+   ],
+   "after": [
+    "ls -A | grep -v '^\\.git$' | node <REPO>/rs/parity/files.mjs stat '%a %F %n'",
+    "cat .git/dotenvdotenc/state.json 2>&1"
+   ],
+   "handback": "prune is answered by dede.ts: it deletes files, and only dede.ts decides what is safe to delete"
+  },
+  {
    "name": "prune: unmanaged files, keys files and committed plaintext stay",
    "args": [
     "prune"

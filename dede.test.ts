@@ -1513,6 +1513,32 @@ describe("dede prune", () => {
     expect(existsSync(join(bare, ".env.a"))).toBe(true);
   });
 
+  test("an untracked plaintext that is not gitignored refuses them all: nothing deleted, exit 1", () => {
+    const r = synced({ ".env.a": "A=1\n", ".env.b": "B=1\n" });
+    r.write(".gitignore", ".env.b\n.env.keys\n");
+    expect(r.git("status", "--porcelain")).toContain("?? .env.a");
+    const dry = r.dede(["prune", "--dry-run"]);
+    const res = r.dede(["prune"]);
+    expect(res.code).toBe(1);
+    expect(res.out).toBe("✗ .env.a: not gitignored; prune only deletes ignored files (run `dede setup`)\n✓ .env.b: in sync with the committed .env.b.enc\n");
+    expect(res.err).toBe("dede prune: nothing deleted (1 of 2 refused)\n");
+    expect([dry.code, dry.out]).toEqual([res.code, res.out]);
+    expect(r.read(".env.a") + r.read(".env.b")).toBe("A=1\nB=1\n");
+  });
+
+  test("a negated ignore rule (!.env) makes the plaintext not ignored: refused", () => {
+    const r = synced({ ".env": "A=1\n" });
+    r.write(".gitignore", ".env*\n!.env*.enc\n!.env\n");
+    expect(r.git("status", "--porcelain")).toContain("?? .env\n");
+    const res = r.dede(["prune"]);
+    expect(res.code).toBe(1);
+    expect(res.out).toBe("✗ .env: not gitignored; prune only deletes ignored files (run `dede setup`)\n");
+    expect(r.read(".env")).toBe("A=1\n");
+    r.write(".gitignore", ".env*\n!.env*.enc\n");
+    expect(r.dede(["prune"]).code).toBe(0);
+    expect(r.exists(".env")).toBe(false);
+  });
+
   test("an unreadable file is a refusal that names it, not a crash", () => {
     const r = synced({ ".env.a": "A=1\n" });
     mkdirSync(join(r.dir, ".env.d"));

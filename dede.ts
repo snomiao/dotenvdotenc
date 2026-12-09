@@ -668,8 +668,9 @@ function diff(pair: Pair): boolean {
 // `dede prune` deletes plaintext files that `dede dec` restores exactly: each must be in sync (what
 // `status` calls in sync) with its .enc, and that .enc must be the one committed at HEAD, so recovery
 // never depends on an uncommitted file. All or nothing: every file is checked first, and one refusal
-// deletes nothing. Never deleted: keys files, .enc files, plaintext without an .enc, files outside
-// this repository, and symlinks (skipped in default and glob runs as by every command, refused when
+// deletes nothing. Never deleted: keys files, .enc files, plaintext without an .enc, plaintext that
+// is not gitignored (git would see it as a deletion or an untracked file), files outside this
+// repository, and symlinks (skipped in default and glob runs as by every command, refused when
 // named), so neither a link nor its target is ever removed. Nothing is written, not even the record.
 
 // Why pair.plain may not be deleted (thrown), else its text; undefined when there is none to delete.
@@ -678,6 +679,7 @@ function prunable(pair: Pair, top: string): string | undefined {
   if (isSymlink(pair.plain)) die("a symlink; prune deletes neither a link nor its target", 4);
   if (!existsSync(pair.plain)) return existsSync(pair.enc) ? undefined : die("missing", 1);
   if (git(["rev-parse", "--show-toplevel"], dirname(pair.plain)).out.trim() !== top) die("outside this repository", 4);
+  if (!isIgnored(pair.plain)) die("not gitignored; prune only deletes ignored files (run `dede setup`)", 1);
   for (const file of [pair.plain, pair.enc])
     try {
       read(file);
@@ -724,13 +726,14 @@ function prune(ps: Pair[], dryRun: boolean): void {
   if (refused) die(`dede prune${dryRun ? " --dry-run" : ""}: nothing ${dryRun ? "would be " : ""}deleted (${refused} of ${refused + ready.length} refused)`, code);
   if (ready.length === 0) return log("dede prune: nothing to delete");
   if (dryRun) return log(`dede prune --dry-run: would remove ${names.join(", ")}; nothing deleted`);
-  // Each still the regular file with the text that was checked: one saved meanwhile keeps them all.
+  // Each still the gitignored regular file with the text that was checked: one changed meanwhile keeps them all.
   for (const { pair, text } of ready) {
     let same = false;
     try {
       same = lstatSync(pair.plain).isFile() && readFileSync(pair.plain, "utf8") === text;
     } catch {}
     if (!same) die(`dede prune: ${rel(pair.plain)} changed while it was checked; nothing deleted`, 1);
+    if (!isIgnored(pair.plain)) die(`dede prune: ${rel(pair.plain)} is no longer gitignored; nothing deleted`, 1);
   }
   const removed: string[] = [];
   for (const { pair } of ready) {
