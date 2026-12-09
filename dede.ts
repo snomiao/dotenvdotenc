@@ -6,7 +6,7 @@
 import { decrypt, encrypt, keypair, keyringSync, remove, scan, upsert } from "@dotenvx/primitives";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { chmodSync, closeSync, readSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, readSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { isUpgrade, onStart, packageRoot, upgrade, versionAt } from "./updates.mjs";
 
@@ -15,6 +15,8 @@ const USAGE = `dede — sync gitignored .env* files with committed dotenvx-encry
   dede enc [--force] [-y] [file|glob…] plaintext → .enc (default: every .env* here); then asks
                                     to commit the written .enc files (-y: commit without asking)
   dede dec [--force] [file|glob…]   .enc → plaintext   (default: every .env*.enc here)
+  dede prune [--dry-run] [file|glob…] delete each plaintext that dede dec restores exactly: in sync
+                                    with its .enc as committed at HEAD; one refusal deletes nothing
   dede status [--quiet] [file|glob…] report sync state, exit 1 unless all in sync
   dede diff [file|glob…]            which keys differ between plaintext and .enc (names only)
   dede get NAME [file|glob…]        print one value from the .enc files (raw, never expanded);
@@ -593,22 +595,34 @@ function dec(pair: Pair, force: boolean): void {
 
 let quiet = false;
 
-function status(pair: Pair): boolean {
-  const v = view(pair, false);
-  const say = (s: string, ok = false) => ((!ok || !quiet) && console.log(`${ok ? "✓" : "✗"} ${rel(pair.plain)}: ${s}`), ok);
-  if (v.E === undefined) return say(v.P === undefined ? "missing" : "no .enc yet (run `dede enc`)");
-  if (v.P === undefined) return say("no plaintext (run `dede dec`)");
-  if (v.D === undefined) return say("no private key; cannot compare");
-  if (v.C === v.D) return say("in sync", true);
+// The sync state of a pair as `status` reports it, and the exit code a refusal based on it carries
+// (the code enc/dec die with in that state). Reads only; writes nothing, not even the sync record.
+interface Verdict {
+  ok: boolean;
+  text: string;
+  code: number;
+}
+function verdict(pair: Pair, v: View): Verdict {
+  const no = (text: string, code = 1): Verdict => ({ ok: false, text, code });
+  if (v.E === undefined) return no(v.P === undefined ? "missing" : "no .enc yet (run `dede enc`)");
+  if (v.P === undefined) return no("no plaintext (run `dede dec`)");
+  if (v.D === undefined) return no("no private key; cannot compare", 3);
+  if (v.C === v.D) return { ok: true, text: "in sync", code: 0 };
   const st = lastSync(pair);
   const d = drift(st, v.P, v.E);
-  if (d === "plain-changed") return say(`edited${keysNote(changedSince(st, values(v.P, pair.plain)))} (run \`dede enc\`)`);
-  if (d === "enc-changed") return say(`.enc changed${keysNote(changedSince(st, values(v.D, pair.enc)))} (run \`dede dec\`)`);
+  if (d === "plain-changed") return no(`edited${keysNote(changedSince(st, values(v.P, pair.plain)))} (run \`dede enc\`)`);
+  if (d === "enc-changed") return no(`.enc changed${keysNote(changedSince(st, values(v.D, pair.enc)))} (run \`dede dec\`)`);
   if (d === "both") {
     const m = merge3(pair, v.P, v.D, st);
-    return say(m.conflicts.length ? `conflict: both changed ${list(m.conflicts)}` : `both changed, mergeable (run \`dede enc\`)`);
+    return m.conflicts.length ? no(`conflict: both changed ${list(m.conflicts)}`, 2) : no(`both changed, mergeable (run \`dede enc\`)`);
   }
-  return say(`differs, no sync record — ${describeDiff(pair, values(v.P, pair.plain), values(v.D, pair.enc))}`);
+  return no(`differs, no sync record — ${describeDiff(pair, values(v.P, pair.plain), values(v.D, pair.enc))}`, 2);
+}
+
+function status(pair: Pair): boolean {
+  const { ok, text } = verdict(pair, view(pair, false));
+  if (!ok || !quiet) console.log(`${ok ? "✓" : "✗"} ${rel(pair.plain)}: ${text}`);
+  return ok;
 }
 
 // One value, decrypted straight from the .enc (no plaintext needed), written raw: no `$VAR`
@@ -647,6 +661,88 @@ function diff(pair: Pair): boolean {
   if (v.D === undefined) return say("no private key; cannot compare");
   if (v.C === v.D) return say("no differences", true);
   return say(describeDiff(pair, values(v.P, pair.plain), values(v.D, pair.enc)));
+}
+
+// ---------- prune ----------
+
+// `dede prune` deletes plaintext files that `dede dec` restores exactly: each must be in sync (what
+// `status` calls in sync) with its .enc, and that .enc must be the one committed at HEAD, so recovery
+// never depends on an uncommitted file. All or nothing: every file is checked first, and one refusal
+// deletes nothing. Never deleted: keys files, .enc files, plaintext without an .enc, files outside
+// this repository, and symlinks (skipped in default and glob runs as by every command, refused when
+// named), so neither a link nor its target is ever removed. Nothing is written, not even the record.
+
+// Why pair.plain may not be deleted (thrown), else its text; undefined when there is none to delete.
+function prunable(pair: Pair, top: string): string | undefined {
+  if (isKeysName(pair.name)) die("a keys file; prune never deletes keys", 4);
+  if (isSymlink(pair.plain)) die("a symlink; prune deletes neither a link nor its target", 4);
+  if (!existsSync(pair.plain)) return existsSync(pair.enc) ? undefined : die("missing", 1);
+  if (git(["rev-parse", "--show-toplevel"], dirname(pair.plain)).out.trim() !== top) die("outside this repository", 4);
+  for (const file of [pair.plain, pair.enc])
+    try {
+      read(file);
+    } catch (e) {
+      if (e instanceof DedeError) throw e;
+      die(`${rel(file)}: unreadable (${(e as NodeJS.ErrnoException).code ?? (e as Error).name})`, 1);
+    }
+  const v = view(pair, true);
+  const { ok, text, code } = verdict(pair, v);
+  if (!ok) die(text, code);
+  const name = basename(pair.enc);
+  const head = git(["cat-file", "blob", `HEAD:./${name}`], dirname(pair.enc));
+  if (!head.ok) die(`in sync, but ${name} is not committed (commit it first)`, 1);
+  if (lf(head.out) !== lf(v.E!)) die(`in sync, but ${name} differs from HEAD (commit it first)`, 1);
+  return v.P;
+}
+
+function prune(ps: Pair[], dryRun: boolean): void {
+  if (ps.length === 0) return; // pairs() said so
+  const top = gitDir(process.cwd());
+  const ready: { pair: Pair; text: string }[] = [];
+  let refused = 0;
+  let code = 0;
+  for (const pair of ps) {
+    if (!pair.explicit && isKeysName(pair.name)) {
+      log(`skipping ${rel(pair.plain)}: a keys file (prune never deletes keys)`);
+      continue;
+    }
+    try {
+      const text = prunable(pair, top);
+      if (text === undefined) continue;
+      ready.push({ pair, text });
+      console.log(`✓ ${rel(pair.plain)}: in sync with the committed ${basename(pair.enc)}`);
+    } catch (e) {
+      // As `each` reports a file's failure, on the file's ✗ line.
+      const err = e instanceof DedeError ? e : new DedeError(`${rel(pair.enc)}: ${(e as Error).name ?? "error"} (invalid key or file?)`, 3);
+      const own = `${rel(pair.plain)}: `;
+      console.log(`✗ ${rel(pair.plain)}: ${err.message.startsWith(own) ? err.message.slice(own.length) : err.message}`);
+      refused++;
+      code = Math.max(code, err.code);
+    }
+  }
+  const names = ready.map((r) => rel(r.pair.plain));
+  if (refused) die(`dede prune${dryRun ? " --dry-run" : ""}: nothing ${dryRun ? "would be " : ""}deleted (${refused} of ${refused + ready.length} refused)`, code);
+  if (ready.length === 0) return log("dede prune: nothing to delete");
+  if (dryRun) return log(`dede prune --dry-run: would remove ${names.join(", ")}; nothing deleted`);
+  // Each still the regular file with the text that was checked: one saved meanwhile keeps them all.
+  for (const { pair, text } of ready) {
+    let same = false;
+    try {
+      same = lstatSync(pair.plain).isFile() && readFileSync(pair.plain, "utf8") === text;
+    } catch {}
+    if (!same) die(`dede prune: ${rel(pair.plain)} changed while it was checked; nothing deleted`, 1);
+  }
+  const removed: string[] = [];
+  for (const { pair } of ready) {
+    try {
+      unlinkSync(pair.plain);
+    } catch (e) {
+      const kept = names.filter((f) => !removed.includes(f));
+      die(`dede prune: cannot delete ${rel(pair.plain)} (${(e as NodeJS.ErrnoException).code ?? (e as Error).name}); removed ${removed.join(", ") || "nothing"}, kept ${kept.join(", ")}`, 1);
+    }
+    removed.push(rel(pair.plain));
+  }
+  log(`removed ${removed.join(", ")}; \`dede dec\` restores them`);
 }
 
 // ---------- guard ----------
@@ -950,7 +1046,7 @@ function setupHusky(top: string, pkgPath: string): void {
 
 // ---------- args ----------
 
-function pairs(args: string[], mode: "enc" | "dec" | "any"): Pair[] {
+function pairs(args: string[], mode: "enc" | "dec" | "any" | "prune"): Pair[] {
   const cwd = process.cwd();
   const found: { path: string; explicit: boolean }[] = [];
   // Sorted: readdir and glob order is the filesystem's (unsorted on Linux); output and new keys should not depend on it.
@@ -978,7 +1074,11 @@ function pairs(args: string[], mode: "enc" | "dec" | "any"): Pair[] {
       continue;
     }
     const pair = { plain, enc: `${plain}.enc`, name, explicit };
-    const wanted = mode === "enc" ? existsSync(pair.plain) : mode === "dec" ? existsSync(pair.enc) : existsSync(pair.plain) || existsSync(pair.enc);
+    const wanted =
+      mode === "enc" ? existsSync(pair.plain)
+      : mode === "dec" ? existsSync(pair.enc)
+      : mode === "prune" ? existsSync(pair.plain) && existsSync(pair.enc)
+      : existsSync(pair.plain) || existsSync(pair.enc);
     if (!wanted && !explicit) continue;
     const prev = out.get(plain);
     if (!prev || explicit) out.set(plain, pair);
@@ -1047,6 +1147,11 @@ export function main(argv: string[]): number {
       case "get":
         if (!args[0]) die("usage: dede get NAME [file|glob…]", 4);
         get(args[0], pairs(args.slice(1), "dec"));
+        break;
+      case "prune":
+        // --dry-run belongs to prune alone: commands that take files refuse it as one (not a .env
+        // file, exit 4), so `dede dec --dry-run` can never quietly do a real run.
+        prune(pairs(args.filter((a) => a !== "--dry-run"), "prune"), rest.includes("--dry-run"));
         break;
       case "diff":
         each(pairs(args, "any"), (p) => {

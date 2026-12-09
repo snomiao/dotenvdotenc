@@ -1310,3 +1310,216 @@ describe("enc offers to commit what it wrote", () => {
     expect(r.git("status", "--porcelain")).toContain("?? .env.a.enc");
   });
 });
+
+describe("dede prune", () => {
+  // Plaintext files encrypted with their .enc committed (`dede enc -y`): what prune may delete.
+  const synced = (files: Record<string, string>) => {
+    const r = new Repo();
+    for (const [name, text] of Object.entries(files)) r.write(name, text);
+    const res = r.dede(["enc", "-y", ...Object.keys(files)]);
+    if (res.code !== 0) throw new Error(res.err);
+    return r;
+  };
+
+  test("in-sync files are deleted and listed; .enc and .env.keys stay; dede dec restores them exactly", () => {
+    const r = synced({ ".env.a": "# a\nA=1\n", ".env.b": 'B="two words"\n' });
+    const kept = [".env.a.enc", ".env.b.enc", ".env.keys"].map(r.read);
+    const res = r.dede(["prune"]);
+    expect(res.code).toBe(0);
+    expect(res.out).toBe("✓ .env.a: in sync with the committed .env.a.enc\n✓ .env.b: in sync with the committed .env.b.enc\n");
+    expect(res.err).toBe("removed .env.a, .env.b; `dede dec` restores them\n");
+    expect(r.exists(".env.a") || r.exists(".env.b")).toBe(false);
+    expect([".env.a.enc", ".env.b.enc", ".env.keys"].map(r.read)).toEqual(kept);
+    expect(r.dede(["prune"]).err).toContain("dede prune: no matching env files");
+    expect(r.dede(["dec"]).code).toBe(0);
+    expect(r.read(".env.a")).toBe("# a\nA=1\n");
+    expect(r.read(".env.b")).toBe('B="two words"\n');
+  });
+
+  test("one file with unencrypted edits refuses them all: nothing deleted, exit 1", () => {
+    const r = synced({ ".env.a": "A=1\n", ".env.b": "B=1\n" });
+    r.write(".env.b", "B=2\n");
+    const res = r.dede(["prune"]);
+    expect(res.code).toBe(1);
+    expect(res.out).toBe("✓ .env.a: in sync with the committed .env.a.enc\n✗ .env.b: edited (B) (run `dede enc`)\n");
+    expect(res.err).toBe("dede prune: nothing deleted (1 of 2 refused)\n");
+    expect(r.read(".env.a")).toBe("A=1\n");
+    expect(r.read(".env.b")).toBe("B=2\n");
+  });
+
+  test("a missing key, a wrong key or a corrupt committed .enc refuses with exit 3", () => {
+    const r = synced({ ".env.a": "A=1\n" });
+    const keys = r.read(".env.keys");
+    r.rm(".env.keys");
+    let res = r.dede(["prune"]);
+    expect(res.code).toBe(3);
+    expect(res.out).toContain("✗ .env.a: .env.a.enc: no private key (set DOTENV_PRIVATE_KEY_A,");
+    r.write(".env.keys", `DOTENV_PRIVATE_KEY_A=${"2".repeat(64)}\n`);
+    expect(r.dede(["prune"]).code).toBe(3);
+    r.write(".env.keys", keys);
+    r.write(".env.a.enc", r.read(".env.a.enc").replace(/A=encrypted:(.)/, (_, c) => `A=encrypted:${c === "B" ? "C" : "B"}`));
+    r.git("commit", "-qam", "corrupt");
+    res = r.dede(["prune"]);
+    expect(res.code).toBe(3);
+    expect(res.out).toContain("✗ .env.a: .env.a.enc: cannot decrypt A (wrong key or corrupt value)");
+    expect(r.read(".env.a")).toBe("A=1\n");
+  });
+
+  test("refusals carry the codes of dec and enc: never synced and different is 2; in sync needs no record", () => {
+    const r = synced({ ".env.a": "A=1\n" });
+    rmSync(r.statePath());
+    expect(r.dede(["prune", "--dry-run"]).code).toBe(0);
+    r.write(".env.a", "A=2\n");
+    const res = r.dede(["prune"]);
+    expect(res.code).toBe(2);
+    expect(res.out).toBe("✗ .env.a: differs, no sync record — different: A\n");
+    expect(r.read(".env.a")).toBe("A=2\n");
+  });
+
+  test("never touches .env.keys, keys files or .enc files, named or not", () => {
+    const r = synced({ ".env.a": "A=1\n" });
+    r.write(".env.keys.vault", `DOTENV_PRIVATE_KEY_ME=${"3".repeat(64)}\n`);
+    expect(r.dede(["enc", "-y", ".env.keys.vault", "--key", "A"]).code).toBe(0);
+    const files = [".env.keys", ".env.keys.vault", ".env.keys.vault.enc", ".env.a.enc"];
+    const before = files.map(r.read);
+    let res = r.dede(["prune", ".env.keys.vault"]);
+    expect(res.code).toBe(4);
+    expect(res.out).toBe("✗ .env.keys.vault: a keys file; prune never deletes keys\n");
+    res = r.dede(["prune", ".env.keys"]);
+    expect(res.code).toBe(0);
+    expect(res.err).toContain("no matching env files");
+    res = r.dede(["prune"]);
+    expect(res.code).toBe(0);
+    expect(res.err).toContain("skipping .env.keys.vault: a keys file (prune never deletes keys)");
+    expect(res.err).toContain("removed .env.a;");
+    expect(r.exists(".env.a")).toBe(false);
+    expect(files.map(r.read)).toEqual(before);
+  });
+
+  test("unmanaged plaintext stays: no .enc twin, *.local, committed public config; named, it is refused", () => {
+    const r = synced({ ".env.a": "A=1\n", ".env.shared": "PUBLIC=1\n" });
+    r.git("add", "-f", ".env.shared");
+    r.git("commit", "-qm", "public config");
+    r.write(".env.machine.local", "L=1\n");
+    r.write(".env.extra", "X=1\n");
+    const res = r.dede(["prune"]);
+    expect(res.code).toBe(0);
+    expect(res.err).toContain("skipping .env.shared: committed in plaintext");
+    expect(res.err).toContain("removed .env.a;");
+    for (const f of [".env.machine.local", ".env.extra", ".env.shared"]) expect(r.exists(f)).toBe(true);
+    const named = r.dede(["prune", ".env.extra", ".env.machine.local"]);
+    expect(named.code).toBe(1);
+    expect(named.out).toBe("✗ .env.extra: no .enc yet (run `dede enc`)\n✗ .env.machine.local: no .enc yet (run `dede enc`)\n");
+    expect(named.err).toBe("dede prune: nothing deleted (2 of 2 refused)\n");
+    expect(r.exists(".env.extra") && r.exists(".env.machine.local")).toBe(true);
+  });
+
+  test("--dry-run prints what a real run would, exits with its code, and touches nothing", () => {
+    const r = synced({ ".env.a": "A=1\n", ".env.b": "B=1\n" });
+    const state = readFileSync(r.statePath(), "utf8");
+    r.write(".env.b", "B=2\n");
+    const dryRefused = r.dede(["prune", "--dry-run"]);
+    expect(dryRefused.code).toBe(1);
+    expect(dryRefused.err).toBe("dede prune --dry-run: nothing would be deleted (1 of 2 refused)\n");
+    const realRefused = r.dede(["prune"]);
+    expect([dryRefused.code, dryRefused.out]).toEqual([realRefused.code, realRefused.out]);
+    r.write(".env.b", "B=1\n");
+    const dry = r.dede(["prune", "--dry-run"]);
+    expect(dry.code).toBe(0);
+    expect(dry.err).toBe("dede prune --dry-run: would remove .env.a, .env.b; nothing deleted\n");
+    expect(r.read(".env.a") + r.read(".env.b")).toBe("A=1\nB=1\n");
+    expect(readFileSync(r.statePath(), "utf8")).toBe(state);
+    const real = r.dede(["prune"]);
+    expect([dry.code, dry.out]).toEqual([real.code, real.out]);
+    expect(r.exists(".env.a") || r.exists(".env.b")).toBe(false);
+  });
+
+  test("file and glob arguments restrict the set; an .enc name selects its plaintext; --dry-run is prune's alone", () => {
+    const r = synced({ ".env.a": "A=1\n", ".env.b": "B=1\n", ".env.c": "C=1\n" });
+    r.write(".env.c", "C=2\n");
+    expect(r.dede(["prune"]).code).toBe(1);
+    expect(r.dede(["prune", ".env.a.enc", "--dry-run"]).err).toBe("dede prune --dry-run: would remove .env.a; nothing deleted\n");
+    expect(r.dede(["prune", ".env.a.enc"]).code).toBe(0);
+    expect([r.exists(".env.a"), r.exists(".env.a.enc"), r.exists(".env.b")]).toEqual([false, true, true]);
+    const res = r.dede(["prune", ".env.b*"]);
+    expect(res.code).toBe(0);
+    expect(res.err).toBe("removed .env.b; `dede dec` restores them\n");
+    expect(r.read(".env.c")).toBe("C=2\n");
+    // Elsewhere --dry-run is no flag but a file name, so it can never quietly be a real run.
+    const dec = r.dede(["dec", "--dry-run"]);
+    expect(dec.code).toBe(4);
+    expect(r.exists(".env.a")).toBe(false);
+  });
+
+  test("an .enc that is untracked, only staged, or changed since HEAD refuses (exit 1)", () => {
+    const r = new Repo();
+    r.write(".env.a", "A=1\n");
+    expect(r.dede(["enc"]).code).toBe(0); // written, never committed; the repo has no commit yet
+    let res = r.dede(["prune"]);
+    expect(res.code).toBe(1);
+    expect(res.out).toBe("✗ .env.a: in sync, but .env.a.enc is not committed (commit it first)\n");
+    r.git("add", ".env.a.enc");
+    expect(r.dede(["prune"]).code).toBe(1);
+    r.git("commit", "-qm", "a");
+    r.write(".env.a", "A=2\n");
+    expect(r.dede(["enc"]).code).toBe(0); // in sync again, with an .enc HEAD does not have
+    res = r.dede(["prune"]);
+    expect(res.code).toBe(1);
+    expect(res.out).toBe("✗ .env.a: in sync, but .env.a.enc differs from HEAD (commit it first)\n");
+    r.git("add", ".env.a.enc");
+    expect(r.dede(["prune"]).code).toBe(1);
+    expect(r.read(".env.a")).toBe("A=2\n");
+    r.git("commit", "-qm", "a2");
+    expect(r.dede(["prune"]).code).toBe(0);
+    expect(r.exists(".env.a")).toBe(false);
+  });
+
+  test("a symlinked plaintext is skipped by default and refused when named; neither link nor target is deleted", () => {
+    const r = synced({ ".env.a": "A=1\n" });
+    r.write("real.env", "A=1\n");
+    symlinkSync("real.env", join(r.dir, ".env.link"));
+    r.write(".env.link.enc", r.read(".env.a.enc"));
+    r.git("add", ".env.link.enc");
+    r.git("commit", "-qm", "link");
+    const named = r.dede(["prune", ".env.link", ".env.a"]);
+    expect(named.code).toBe(4);
+    expect(named.out).toContain("✗ .env.link: a symlink; prune deletes neither a link nor its target");
+    expect(r.exists(".env.a")).toBe(true);
+    const res = r.dede(["prune"]);
+    expect(res.code).toBe(0);
+    expect(res.err).toContain("skipping .env.link: symlink");
+    expect(lstatSync(join(r.dir, ".env.link")).isSymbolicLink()).toBe(true);
+    expect(r.read("real.env")).toBe("A=1\n");
+    expect(r.exists(".env.a")).toBe(false);
+  });
+
+  test("outside this repository, even through a symlinked directory, is refused; outside any repository prune stops", () => {
+    const r = synced({ ".env.a": "A=1\n" });
+    const other = synced({ ".env.o": "O=1\n" });
+    symlinkSync(other.dir, join(r.dir, "ext"));
+    for (const target of [join(other.dir, ".env.o"), "ext/.env.o"]) {
+      const res = r.dede(["prune", target]);
+      expect(res.code).toBe(4);
+      expect(res.out).toMatch(/^✗ \S+\.env\.o: outside this repository\n$/);
+    }
+    expect(other.read(".env.o")).toBe("O=1\n");
+    const bare = mkdtempSync(join(tmpdir(), "dede-test-"));
+    dirs.push(bare);
+    writeFileSync(join(bare, ".env.a"), "A=1\n");
+    writeFileSync(join(bare, ".env.a.enc"), r.read(".env.a.enc"));
+    const res = spawnSync("bun", ["--no-env-file", CLI, "prune"], { cwd: bare, encoding: "utf8", env: cleanEnv() });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("not inside a git repository");
+    expect(existsSync(join(bare, ".env.a"))).toBe(true);
+  });
+
+  test("an unreadable file is a refusal that names it, not a crash", () => {
+    const r = synced({ ".env.a": "A=1\n" });
+    mkdirSync(join(r.dir, ".env.d"));
+    r.write(".env.d.enc", r.read(".env.a.enc"));
+    const res = r.dede(["prune"]);
+    expect(res.code).toBe(1);
+    expect(res.out).toContain("✗ .env.d: unreadable (EISDIR)");
+    expect(r.exists(".env.a")).toBe(true);
+  });
+});
