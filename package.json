@@ -34,7 +34,9 @@
   },
   "files": [
     "dede.ts",
-    "primitives.d.ts"
+    "primitives.d.ts",
+    "updates.mjs",
+    "updates.d.mts"
   ],
   "bin": {
     "dede": "dede.ts"

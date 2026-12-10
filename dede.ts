@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, readSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, symlinkSync, writeSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { installedCopy, onStart, packageRoot, stateFile as updatesStateFile, upgrade, versionAt } from "./updates.mjs";
 
 const USAGE = `dede — sync gitignored .env* files with committed dotenvx-encrypted .env*.enc files
 
@@ -24,6 +25,8 @@ const USAGE = `dede — sync gitignored .env* files with committed dotenvx-encry
   dede health [--all] [file|glob…]  rotation check against the rules in .dede.yaml: overdue (exit 1)
                                     and due-soon values, aged by git blame of their .enc line
   dede keys link <path>             make ./.env.keys a symlink to another checkout's .env.keys
+  dede upgrade [--check] [--to <v>] update dede with the package manager that installed it
+                                    (--check: only say whether there is a newer version)
 
   -fk, --env-keys-file <path>       use this keys file instead of ./.env.keys (also DOTENV_KEYS_FILE)
   --key <NAME>                      encrypt a new .enc with the existing DOTENV_PRIVATE_KEY_<NAME>
@@ -1081,4 +1084,71 @@ export function main(argv: string[]): number {
   return code;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+// Updates (README, "Updates"; updates.mjs). The check and `dede upgrade` get only these variables:
+// the switches, where the cache is, the npm, bun and pnpm settings and proxies the registry request
+// and an install go by, and what a runtime, a version manager's shim and Windows need to start. Not
+// the rest of what bun has loaded from the project's .env files into this process, nor dede's keys.
+const UPDATES_ENV = new RegExp(
+  "^(" +
+    [
+      "CI|CONTINUOUS_INTEGRATION|GITHUB_ACTIONS|GITLAB_CI|BUILDKITE|TF_BUILD|JENKINS_URL|NODE_ENV|NO_UPDATE_NOTIFIER|DEDE_UPDATES|DEDE_NO_UPDATE_NOTIFIER",
+      "HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|PROGRAMDATA|XDG_\\w+|TMPDIR|TEMP|TMP|LANG|LC_\\w+",
+      "PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|WINDIR|COMSPEC",
+      "NPM_CONFIG_\\w+|PREFIX|BUN_INSTALL\\w*|BUN_CONFIG_\\w+|PNPM_HOME|COREPACK_\\w+|VOLTA_\\w+|ASDF_\\w+|MISE_\\w+|FNM_\\w+|NVM_\\w+|NODENV_\\w+|N_PREFIX",
+      "(HTTPS?|NO|ALL)_PROXY|NODE_EXTRA_CA_CERTS|SSL_CERT_FILE|SSL_CERT_DIR",
+    ].join("|") +
+    ")$",
+  "i",
+);
+const updatesEnv = () => Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined && UPDATES_ENV.test(e[0])));
+
+/**
+ * Runs `step` from `dir`, then comes back. updates.mjs starts the check, and `dede upgrade` the
+ * package manager, in the directory this process is in, and bun loads the .env files of the
+ * directory it starts in: a project's must never reach them.
+ */
+function runFrom<T>(dir: string | null, step: () => T): T {
+  let here = "";
+  try {
+    if (dir) {
+      here = process.cwd();
+      process.chdir(dir);
+    }
+  } catch {}
+  try {
+    return step();
+  } finally {
+    if (here) process.chdir(here); // nothing has been done yet: if this throws, dede stops here
+  }
+}
+
+/** The update check's own directory (`<cache>/dede`), or else the directory the package is in. */
+function checkDir(root: string, env: Record<string, string>, create: boolean): string {
+  const dir = dirname(updatesStateFile("dede", env));
+  try {
+    if (create) mkdirSync(dir, { recursive: true });
+    if (statSync(dir).isDirectory()) return dir;
+  } catch {}
+  return dirname(root);
+}
+
+if (import.meta.main) {
+  const env = updatesEnv();
+  const root = packageRoot(import.meta.url, "dotenvdotenc");
+  // At most once a day, in the background: is there a newer dede? The registry is told the package
+  // name and this version; a notice, if any, comes on stderr when dede exits.
+  runFrom(root && installedCopy(root) ? checkDir(root, env, false) : null, () =>
+    onStart({ pkg: "dotenvdotenc", tool: "dede", from: import.meta.url, level: "notify", env }),
+  );
+  const argv = process.argv.slice(2);
+  if (argv[0] === "upgrade") {
+    // `dede upgrade [--check] [--to <version>]`, with the package manager that installed this copy.
+    const current = root && versionAt(root);
+    if (!root || !current) process.exit((log("dede upgrade: this copy of dede has no package.json to say its version"), 1));
+    try {
+      process.chdir(checkDir(root, env, true)); // and dede does nothing after it
+    } catch {}
+    process.exit(await upgrade({ pkg: "dotenvdotenc", tool: "dede", current, root, args: argv.slice(1), env }));
+  }
+  process.exit(main(argv));
+}
