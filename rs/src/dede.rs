@@ -42,6 +42,8 @@ pub const USAGE: &str = "dede — sync gitignored .env* files with committed dot
   dede health [--all] [file|glob…]  rotation check against the rules in .dede.yaml: overdue (exit 1)
                                     and due-soon values, aged by git blame of their .enc line
   dede keys link <path>             make ./.env.keys a symlink to another checkout's .env.keys
+  dede upgrade [--check] [--to <v>] update dede with the package manager that installed it
+                                    (--check: only say whether there is a newer version)
 
   -fk, --env-keys-file <path>       use this keys file instead of ./.env.keys (also DOTENV_KEYS_FILE)
   --key <NAME>                      encrypt a new .enc with the existing DOTENV_PRIVATE_KEY_<NAME>

@@ -52,6 +52,7 @@ dede get NAME [file|glob…]        one value from the .enc files, raw (for `KEY
 dede guard [--all]                pre-commit check (installed by setup)
 dede setup                        add `.env*` / `!.env*.enc` to .gitignore, install the hook
                                   (husky in a JS repo without a hook manager; lefthook/husky/plain git otherwise)
+dede upgrade [--check] [--to <v>] update dede with the package manager that installed it (see Updates)
 ```
 
 Files can be named either way — `.env.local` or `.env.local.enc` — and globs work quoted or
@@ -230,6 +231,47 @@ plaintext secret that reaches a remote must be rotated.
 - Windows: CRLF from `core.autocrlf` or an editor is not drift; dede compares and writes LF. File modes
   do not apply (access is by ACL), and `dede keys link` needs Developer Mode for symlinks (or use `-fk`).
 - Exit codes: 0 ok · 1 action needed / blocked · 2 conflict · 3 no key or cannot decrypt · 4 malformed input.
+
+## Updates
+
+Installed globally (`bun add -g`, `npm install -g` or `pnpm add -g`), dede asks the npm registry at
+most once a day, in the background, whether there is a newer version. When there is, a later command
+ends with a notice on stderr, after its own output and only on a terminal:
+
+```
+dede 0.4.0 is available (this is 0.3.0). Update: bun add -g dotenvdotenc@latest
+(DEDE_UPDATES=off turns these notices off.)
+```
+
+The command it gives is for the package manager that installed this copy, and the notice also says
+when the version you run has been deprecated. Nothing goes to stdout, so `KEY=$(dede get KEY)` and
+other pipes get exactly what they got before.
+
+```sh
+dede upgrade                # install the latest version, with that package manager
+dede upgrade --check        # only say whether there is a newer version
+dede upgrade --to 0.3.1     # a version or a dist-tag
+```
+
+- `DEDE_UPDATES=off|notify|auto`: `notify` is the default; `off` stops the check and the notice;
+  `auto` also installs the update in the background, and it runs from the next start.
+  `DEDE_NO_UPDATE_NOTIFIER` or `NO_UPDATE_NOTIFIER`, set to anything, turn it off too.
+- It is off in CI (`CI`, `GITHUB_ACTIONS` and the like) and when `NODE_ENV=test`.
+- A copy that is not a global install, such as a repo's own `node_modules/.bin/dede` or a bunx run,
+  is never updated: its repo's lockfile decides its version. `dede upgrade` leaves it alone and
+  says how to update it. A checkout of this repo never checks at all.
+- The registry is told the package name and the version that runs, nothing else; it is the one
+  `npm_config_registry` names, else registry.npmjs.org. The check starts in dede's cache directory
+  (`~/.cache/dede`, or `%LOCALAPPDATA%\dede` on Windows; before the first check, the directory dede
+  is installed in), never in yours, so the bun or node running it never loads a project's `.env`
+  files; `dede upgrade` runs the package manager from the cache directory too. Where dede runs as
+  TypeScript, bun has already loaded those files into dede's own environment, so the check and
+  `dede upgrade` are given only the variables they use (the switches above, the cache, npm, bun and
+  pnpm settings, proxies, PATH and the like), never the rest. What the check keeps is
+  `update-check.txt` in the cache directory: times, versions and the update command.
+
+The levels and rules are those of rustify's
+[docs/updates.md](https://github.com/snomiao/rustify/blob/main/docs/updates.md) (U1 and U3).
 
 ## Agent skills
 
