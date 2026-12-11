@@ -254,21 +254,24 @@ dede upgrade --to 0.3.1     # a version or a dist-tag
 ```
 
 - `DEDE_UPDATES=off|notify|auto`: `notify` is the default; `off` stops the check and the notice;
-  `auto` also installs the update in the background, and it runs from the next start.
-  `DEDE_NO_UPDATE_NOTIFIER` or `NO_UPDATE_NOTIFIER`, set to anything, turn it off too.
-- It is off in CI (`CI`, `GITHUB_ACTIONS` and the like) and when `NODE_ENV=test`.
+  `auto` also installs the update in the background, and it runs from the next start (a
+  `dede upgrade` meanwhile waits for that install). `DEDE_NO_UPDATE_NOTIFIER` or
+  `NO_UPDATE_NOTIFIER`, set to anything, turn it off too.
+- It is off in CI (`CI`, `GITHUB_ACTIONS` and the like), when `NODE_ENV=test`, and under sudo
+  (`SUDO_USER` set), where root would write into your cache.
 - A copy that is not a global install, such as a repo's own `node_modules/.bin/dede` or a bunx run,
   is never updated: its repo's lockfile decides its version. `dede upgrade` leaves it alone and
   says how to update it. A checkout of this repo never checks at all.
 - The registry is told the package name and the version that runs, nothing else; it is the one
-  `npm_config_registry` names, else registry.npmjs.org. The check starts in dede's cache directory
-  (`~/.cache/dede`, or `%LOCALAPPDATA%\dede` on Windows; before the first check, the directory dede
-  is installed in), never in yours, so the bun or node running it never loads a project's `.env`
-  files; `dede upgrade` runs the package manager from the cache directory too. Where dede runs as
-  TypeScript, bun has already loaded those files into dede's own environment, so the check and
-  `dede upgrade` are given only the variables they use (the switches above, the cache, npm, bun and
-  pnpm settings, proxies, PATH and the like), never the rest. What the check keeps is
-  `update-check.txt` in the cache directory: times, versions and the update command.
+  `npm_config_registry` names, else registry.npmjs.org. The check, and the package manager of an
+  install, start in dede's cache directory (`~/.cache/dede`, or `%LOCALAPPDATA%\dede` on Windows),
+  never in yours, and get only the variables they use: the switches above, where the cache and the
+  installs are, npm, bun and pnpm settings, proxies, PATH and the like. So neither a project's
+  `.env` files, which bun loads from the directory it starts in, nor keys such as
+  `DOTENV_PRIVATE_KEY_*` reach them. (Where dede runs as TypeScript, bun has merged a project's
+  `.env` into dede's own environment before dede starts; of it, only such settings pass, a
+  registry or a proxy.) Each installed copy keeps its own record there, `update-check-<id>.txt`:
+  times, versions and the update command.
 
 The levels and rules are those of rustify's
 [docs/updates.md](https://github.com/snomiao/rustify/blob/main/docs/updates.md) (U1 and U3).

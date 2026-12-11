@@ -100,8 +100,20 @@ impl Home {
         self.dir.join("cache").join("dede")
     }
 
+    /// The records in the cache directory, one per copy (`update-check-<id>.txt`).
+    fn records(&self) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(self.cache()) else { return Vec::new() };
+        let mut found: Vec<PathBuf> = entries
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("update-check")))
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// The record of the one copy these tests check, if there is one.
     fn state(&self) -> String {
-        std::fs::read_to_string(self.cache().join("update-check.txt")).unwrap_or_default()
+        self.records().iter().map(|path| std::fs::read_to_string(path).unwrap_or_default()).collect()
     }
 
     /// dede as `bun add -g dotenvdotenc` lays it out, as far as the check looks at it.
@@ -129,7 +141,7 @@ impl Home {
         let mut cmd = Command::new(BIN);
         for (key, _) in std::env::vars_os() {
             let key = key.to_string_lossy().to_string();
-            let drop = ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "TF_BUILD", "JENKINS_URL", "NODE_ENV", "NO_UPDATE_NOTIFIER"];
+            let drop = ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "TF_BUILD", "JENKINS_URL", "NODE_ENV", "NO_UPDATE_NOTIFIER", "SUDO_USER"];
             if drop.contains(&key.as_str()) || key.starts_with("DEDE_") || key.starts_with("DOTENV") || key.eq_ignore_ascii_case("npm_config_registry") {
                 cmd.env_remove(&key);
             }
@@ -257,19 +269,10 @@ fn the_check_starts_in_the_cache_directory_and_sends_only_the_name_and_version()
     assert!(state.contains("command=bun add -g dotenvdotenc@latest\n"), "{state}");
     assert_eq!(registry.requests(), ["GET /dotenvdotenc/latest".to_string(), format!("GET /dotenvdotenc/{VERSION}")]);
     assert_eq!(trap.requests(), Vec::<String>::new(), "the project's .env was loaded");
-    // The first check starts from the directory the package is in: there is no cache directory yet.
-    assert_eq!(std::fs::read_to_string(&ran).unwrap(), format!("{}\n", root.parent().unwrap().display()));
+    assert_eq!(std::fs::read_to_string(&ran).unwrap(), format!("{}\n", home.cache().display()));
+    assert_eq!(home.records().len(), 1, "one record, this copy's");
     let everything = registry.everything() + &state + &out + &err;
     assert!(!everything.contains(CANARY) && !everything.contains(&key_canary()), "{everything}");
-
-    // Due again: now from the check's own directory.
-    std::fs::write(home.cache().join("update-check.txt"), "").unwrap();
-    let mut cmd = home.command(&registry, &root, &project);
-    home.noting_runtime(&mut cmd);
-    assert_eq!(cmd.arg("--help").output().unwrap().status.code(), Some(0));
-    assert!(until(|| home.state().contains("checked=")), "no check recorded: {}", home.state());
-    assert_eq!(std::fs::read_to_string(&ran).unwrap(), format!("{}\n{}\n", root.parent().unwrap().display(), home.cache().display()));
-    assert_eq!(trap.requests(), Vec::<String>::new(), "the project's .env was loaded");
 
     let output = home.command(&registry, &root, &project).args(["upgrade", "--check"]).output().unwrap();
     assert_eq!(text(&output).0, format!("dede 9.9.9 is available (this is {VERSION}).\nUpdate: bun add -g dotenvdotenc@latest\n"));
@@ -294,11 +297,13 @@ fn upgrade_runs_the_package_manager_in_the_cache_directory() {
     let bun = home.dir.join("bin").join("bun");
     std::fs::write(&bun, format!("#!/bin/sh\n{{ pwd; echo \"$@\"; }} > '{}'\n", log.display())).unwrap();
     std::fs::set_permissions(&bun, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // DEDE_UPDATES=off: no background check beside it (`upgrade` is asked for, so it still runs).
-    let output = cmd.env("DEDE_UPDATES", "off").arg("upgrade").output().unwrap();
+    // `--` first, as a shell function might pass it: bun would drop it.
+    let output = cmd.args(["--", "upgrade"]).output().unwrap();
     let (out, err) = text(&output);
     assert_eq!((out.as_str(), err.as_str()), ("", "Running: bun add -g dotenvdotenc@latest\n"));
     assert_eq!(output.status.code(), Some(0));
+    // node or bun ran once, for `upgrade`: no background check was started beside it.
+    std::thread::sleep(Duration::from_millis(500));
     assert_eq!(std::fs::read_to_string(&ran).unwrap(), format!("{}\n", home.cache().display()));
     assert_eq!(std::fs::read_to_string(&log).unwrap(), format!("{}\nadd -g dotenvdotenc@latest\n", home.cache().display()));
     assert!(home.state().contains("installed=9.9.9\n"), "{}", home.state());
@@ -306,22 +311,24 @@ fn upgrade_runs_the_package_manager_in_the_cache_directory() {
 
 #[cfg(unix)]
 #[test]
-fn with_ci_set_nothing_is_asked_written_or_printed() {
+fn with_ci_set_or_under_sudo_nothing_is_asked_written_or_printed() {
     if !runtime_on_path() {
         return;
     }
-    let home = Home::new("ci");
-    let registry = Registry::start();
-    let trap = Registry::start();
-    let root = home.global_install();
-    let project = home.project(&trap);
-    let mut cmd = home.command(&registry, &root, &project);
-    let ran = home.noting_runtime(&mut cmd);
-    let output = cmd.env("CI", "true").arg("--help").output().unwrap();
-    assert_eq!(text(&output).1, "");
-    assert_eq!(output.status.code(), Some(0));
-    std::thread::sleep(Duration::from_secs(1));
-    assert!(!home.cache().exists());
-    assert!(!ran.exists());
-    assert_eq!(registry.requests(), Vec::<String>::new());
+    for (name, (key, value)) in [("ci", ("CI", "true")), ("sudo", ("SUDO_USER", "someone"))] {
+        let home = Home::new(name);
+        let registry = Registry::start();
+        let trap = Registry::start();
+        let root = home.global_install();
+        let project = home.project(&trap);
+        let mut cmd = home.command(&registry, &root, &project);
+        let ran = home.noting_runtime(&mut cmd);
+        let output = cmd.env(key, value).arg("--help").output().unwrap();
+        assert_eq!(text(&output).1, "");
+        assert_eq!(output.status.code(), Some(0));
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(home.records(), Vec::<PathBuf>::new(), "{key}");
+        assert!(!ran.exists(), "{key}");
+        assert_eq!(registry.requests(), Vec::<String>::new(), "{key}");
+    }
 }
