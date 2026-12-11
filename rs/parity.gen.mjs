@@ -1182,6 +1182,69 @@ add("enc: a record that is a list in a parent repository, the file in a nested o
 });
 add("enc: another file's entry in the record is not of dede's shape", ["enc"], { files: { ".env.local": LOCAL, "state.fixture": '{"sub/.env.other": {"plain": 1}}\n' }, setup: [K1], after: [LS], back: ODD_RECORD });
 
+// ═══════════════════════════ prune ═══════════════════════════
+//
+// `dede prune` is not ported: the binary hands it back before it reads
+// anything (rs/src/cli.rs), so these cases hold the hand-back and what
+// dede.ts does after it. What the binary still answers itself is the
+// argument handling around it: a flag without its value, and --dry-run,
+// which is prune's alone (other commands take it for a file name).
+
+const PRUNE = "prune is answered by dede.ts: it deletes files, and only dede.ts decides what is safe to delete";
+/** Shell: commit these files (the .enc twins prune requires to be at HEAD). */
+const COMMIT = (...files) => `git add ${files.join(" ")} && git commit -q -m enc`;
+const PRUNED = [LS, "cat .git/dotenvdotenc/state.json 2>&1"];
+const IN_SYNC = SCENES["in sync"];
+const TWO_SYNCED = { ".env.local": LOCAL, ".env.local.enc": LOCAL_ENC, ".env.production": PROD, ".env.production.enc": PROD_ENC, "state.fixture": stateText({ ".env.local": [LOCAL, LOCAL_ENC], ".env.production": [PROD, PROD_ENC] }) };
+const TWO_COMMITTED = [IDENT, COMMIT(".env.local.enc", ".env.production.enc"), TWO_KEYS];
+const prune = (name, args, o) => add(`prune: ${name}`, ["prune", ...args], { back: PRUNE, after: PRUNED, ...o });
+
+prune("in sync with the committed .enc: deleted", [], { files: IN_SYNC, setup: [IDENT, COMMIT(".env.local.enc"), K1] });
+prune("--dry-run, in sync: nothing deleted", ["--dry-run"], { files: IN_SYNC, setup: [IDENT, COMMIT(".env.local.enc"), K1] });
+prune("two files in sync: both deleted", [], { files: TWO_SYNCED, setup: TWO_COMMITTED });
+prune("in sync without a sync record: deleted", [], { files: SCENES["in sync, never recorded"], setup: [IDENT, COMMIT(".env.local.enc"), K1] });
+prune("in sync, CRLF .enc: deleted", [], { files: SCENES["in sync, CRLF .enc"], setup: [IDENT, COMMIT(".env.local.enc"), K1] });
+prune("one of two edited: nothing deleted", [], { files: { ...TWO_SYNCED, ".env.production": PROD + "MORE=1\n" }, setup: TWO_COMMITTED });
+prune("--dry-run, one of two edited: the same refusal", ["--dry-run"], { files: { ...TWO_SYNCED, ".env.production": PROD + "MORE=1\n" }, setup: TWO_COMMITTED });
+for (const scene of ["plaintext edited", ".enc changed", "both changed, other keys", "both changed, the same key", "differ, never recorded", "a damaged ciphertext", "an .enc without header", "a value not encrypted in the .enc", "a private key name in the plaintext"])
+  prune(`refused, ${scene}`, [], { files: SCENES[scene], setup: [IDENT, COMMIT(".env.local.enc"), K1] });
+prune("no private key", [], { files: IN_SYNC, setup: [IDENT, COMMIT(".env.local.enc")] });
+prune("another key only", [], { files: IN_SYNC, keys: "_LOCAL=2", setup: [IDENT, COMMIT(".env.local.enc")] });
+prune("the key in the environment", [], { files: IN_SYNC, keys: "_LOCAL=1", setup: [IDENT, COMMIT(".env.local.enc")] });
+prune("the .enc never committed, no commit at all", [], { files: IN_SYNC, setup: [K1] });
+prune("the .enc staged, not committed", [], { files: IN_SYNC, setup: [IDENT, "git add .env.local.enc", K1] });
+prune("the .enc in sync but not the one at HEAD", [], { files: { ...IN_SYNC, ".env.local.enc": PULLED_ENC, "fresh.enc": LOCAL_ENC }, setup: [IDENT, COMMIT(".env.local.enc"), "mv fresh.enc .env.local.enc", K1] });
+prune("the plaintext is not gitignored", [], { repo: ".env.keys\n", files: IN_SYNC, setup: [IDENT, COMMIT(".env.local.enc"), K1], after: [...PRUNED, "git status --porcelain"] });
+prune("--dry-run, the plaintext is not gitignored", ["--dry-run"], { repo: ".env.keys\n", files: IN_SYNC, setup: [IDENT, COMMIT(".env.local.enc"), K1] });
+prune("a negated rule un-ignores the plaintext", [], { repo: `${IGNORE}!.env.local\n`, files: IN_SYNC, setup: [IDENT, COMMIT(".env.local.enc"), K1], after: [...PRUNED, "git status --porcelain"] });
+prune("one of two not gitignored: nothing deleted", [], { repo: ".env.production\n.env.keys\n", files: TWO_SYNCED, setup: TWO_COMMITTED });
+prune("unmanaged files, keys files and committed plaintext stay", [], {
+  repo: "",
+  files: { ...IN_SYNC, ".gitignore": IGNORE, ".env.staging": "S=1\n", ".env.machine.local": "M=1\n", ".env.keys.backup": "X=1\n", ".env.example": "API_KEY=\n", ".env.shared": "PUBLIC=1\n" },
+  setup: [IDENT, "git add -f .env.shared && " + COMMIT(".env.local.enc"), K1],
+});
+prune("a named file without .enc", [".env.staging"], { files: { ...IN_SYNC, ".env.staging": "S=1\n" }, setup: [IDENT, COMMIT(".env.local.enc"), K1] });
+prune("a named keys file", [".env.keys.backup"], { files: { ...IN_SYNC, ".env.keys.backup": "X=1\n", ".env.keys.backup.enc": encFile(".env.keys.backup", 1, "X=1\n") }, setup: [IDENT, COMMIT(".env.local.enc", ".env.keys.backup.enc"), K1] });
+prune("a keys file with its .enc is skipped by default", [], { files: { ...IN_SYNC, ".env.keys.backup": "X=1\n", ".env.keys.backup.enc": encFile(".env.keys.backup", 1, "X=1\n") }, setup: [IDENT, COMMIT(".env.local.enc", ".env.keys.backup.enc"), K1] });
+prune(".env.keys named", [".env.keys"], { files: IN_SYNC, setup: [IDENT, COMMIT(".env.local.enc"), K1] });
+prune("the plaintext is a symlink", [], { files: { ".env.local.enc": LOCAL_ENC, "elsewhere": LOCAL }, setup: [IDENT, COMMIT(".env.local.enc"), K1, "ln -s elsewhere .env.local"] });
+prune("the plaintext is a symlink, named", [".env.local"], { files: { ".env.local.enc": LOCAL_ENC, "elsewhere": LOCAL }, setup: [IDENT, COMMIT(".env.local.enc"), K1, "ln -s elsewhere .env.local"] });
+prune("one named file of two", [".env.production"], { files: TWO_SYNCED, setup: TWO_COMMITTED });
+prune("named by its .enc", [".env.local.enc"], { files: TWO_SYNCED, setup: TWO_COMMITTED });
+prune("a named file that is not there", [".env.staging"], { files: IN_SYNC, setup: [IDENT, COMMIT(".env.local.enc"), K1] });
+prune("a glob", [".env.prod*"], { files: TWO_SYNCED, setup: TWO_COMMITTED });
+prune("nothing here", [], {});
+prune("only .enc files: nothing to delete", [".env.local"], { files: SCENES["no plaintext"], setup: [IDENT, COMMIT(".env.local.enc"), K1] });
+prune("a file one directory up, from a subdirectory", ["../.env.local"], { repo: false, files: { ...ABOVE, "../.env.local": LOCAL, "../.env.local.enc": LOCAL_ENC }, setup: [INIT_ABOVE, IDENT, "git -C .. add .env.local.enc && git -C .. commit -q -m enc", keysFile({ _LOCAL: 1 }, "../.env.keys")], after: ["ls -A ..", LS] });
+prune("a file in another repository", ["../other/.env.local"], { files: IN_SYNC, setup: [IDENT, "mkdir ../other && cp .env.local .env.local.enc ../other/ && git -C ../other init -q -b main && git -C ../other add .env.local.enc && git -C ../other commit -q -m enc", K1], after: ["ls -A ../other", LS] });
+prune("outside any repository", [], { repo: false, files: { ".env.local": LOCAL, ".env.local.enc": LOCAL_ENC }, setup: [K1] });
+prune("DOTENVDOTENC_NO_NATIVE=1", [], { files: IN_SYNC, setup: [IDENT, COMMIT(".env.local.enc"), K1], env: { DOTENVDOTENC_NO_NATIVE: "1" } });
+// Answered by the binary: what comes before the switch on the command, and
+// --dry-run on the commands it does answer.
+add("prune: -fk without a path", ["prune", "-fk"], { files: IN_SYNC, setup: [K1], after: [LS] });
+add("dec: --dry-run is a file name to dec, not a flag", ["dec", "--dry-run"], { files: SCENES["no plaintext"], setup: [K1], after: [LS] });
+add("status: --dry-run is a file name to status", ["status", "--dry-run"], { files: IN_SYNC, setup: [K1] });
+
 // ═══════════════════════════ the verifier's cases ═══════════════════════════
 //
 // 285 cases an independent verifier wrote against the port at 24d24a9

@@ -32,6 +32,8 @@ pub const USAGE: &str = "dede — sync gitignored .env* files with committed dot
   dede enc [--force] [-y] [file|glob…] plaintext → .enc (default: every .env* here); then asks
                                     to commit the written .enc files (-y: commit without asking)
   dede dec [--force] [file|glob…]   .enc → plaintext   (default: every .env*.enc here)
+  dede prune [--dry-run] [file|glob…] delete each plaintext that dede dec restores exactly: in sync
+                                    with its .enc as committed at HEAD; one refusal deletes nothing
   dede status [--quiet] [file|glob…] report sync state, exit 1 unless all in sync
   dede diff [file|glob…]            which keys differ between plaintext and .enc (names only)
   dede get NAME [file|glob…]        print one value from the .enc files (raw, never expanded);

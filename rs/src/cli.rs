@@ -20,9 +20,9 @@ fn platform_is_proven() -> bool {
     cfg!(unix)
 }
 
-/// Answers one invocation: every command of dede.ts, switched on one by one
-/// as its parity cases (rs/parity.json) passed, and the usage text for what
-/// is no command. `Err(HandBack)` for what is not imitated; see
+/// Answers one invocation: every command of dede.ts but `prune`, switched on
+/// one by one as its parity cases (rs/parity.json) passed, and the usage text
+/// for what is no command. `Err(HandBack)` for what is not imitated; see
 /// parity/dotenvdotenc.toml in rustify for the list.
 pub fn run(argv: &[String]) -> Result<i32, HandBack> {
     if !platform_is_proven() {
@@ -156,6 +156,11 @@ fn main(dede: &mut Dede, argv: &[String]) -> Result<i32, HandBack> {
                     code = code.max(1);
                 }
             }
+            // Not ported: it deletes files, and its checks are those of
+            // dede.ts alone, so that no second implementation of them can
+            // disagree about what is safe to delete. Nothing has been
+            // printed or read yet.
+            Some("prune") => return Err(Stop::HandBack),
             Some("guard") => dede.guard(all)?,
             Some("setup") => dede.setup()?,
             Some("health") => {

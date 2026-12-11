@@ -33,10 +33,10 @@ Requires Bun. Without a global install, use `bunx dede …` or `node_modules/.bi
 
 Installed from npm (`bun add -g dotenvdotenc`, or `bun add -d dotenvdotenc` in a
 repo), `dede` is a native binary: the install picks the build for Linux, macOS
-or Windows, x64 or arm64. On Linux and macOS it answers every command itself,
-in about 9 ms instead of 180. On Windows, and in a few cases elsewhere (`enc`
-asking its question on a terminal, glob arguments), it runs the TypeScript as
-before, which is why Bun is still required. Installed from GitHub, `dede` is
+or Windows, x64 or arm64. On Linux and macOS it answers every command but
+`prune` itself, in about 9 ms instead of 180. On Windows, for `prune`, and in a
+few cases elsewhere (`enc` asking its question on a terminal, glob arguments),
+it runs the TypeScript as before, which is why Bun is still required. Installed from GitHub, `dede` is
 the TypeScript.
 
 ## Commands
@@ -46,6 +46,8 @@ dede enc [--force] [file|glob…]   plaintext → .enc   (default: every .env* i
                                   then asks to commit the .enc files it wrote (-y/--yes: commit
                                   without asking; no terminal and no -y: never commits)
 dede dec [--force] [file|glob…]   .enc → plaintext   (default: every .env*.enc in this directory)
+dede prune [--dry-run] [file|glob…] delete plaintext files in sync with their committed .enc;
+                                  all or nothing (see "Deleting plaintext" below)
 dede status [--quiet] [file|glob…] one line per file (--quiet: problems only); exit 1 unless all in sync
 dede diff [file|glob…]            which keys differ between plaintext and .enc (names only)
 dede get NAME [file|glob…]        one value from the .enc files, raw (for `KEY=$(dede get KEY) cmd`)
@@ -85,6 +87,45 @@ missing file on the target side is simply created. Messages name keys, never val
 `dede get NAME` decrypts one value straight from the `.enc` (no plaintext file needed) and writes it
 raw to stdout: `$VAR` and `$(…)` are never expanded or run (unlike `dotenvx get`). The last
 assignment wins. It prints a secret, so pipe it into a command rather than to a terminal or log.
+
+## Deleting plaintext (`dede prune`)
+
+`dede prune` deletes the plaintext side of each pair in this directory (or of the files and globs
+named), but only a gitignored file that `dede dec` can restore exactly:
+
+- it is gitignored, so deleting it changes nothing git tracks or shows as untracked;
+- it is in sync with its `.enc`: the `.enc` decrypts, with a key you hold, to the same values and
+  comments (what `dede status` shows as `✓ in sync`), and
+- that `.enc` is the one committed at `HEAD` (not untracked, not only staged, not changed since), so
+  getting the file back never depends on an uncommitted file.
+
+All or nothing: every file is checked first, and if any is refused, none is deleted.
+
+```sh
+dede prune --dry-run   # ✓ what would be deleted, ✗ what is refused and why; same exit code, touches nothing
+dede prune             # ✓ .env.local: in sync with the committed .env.local.enc
+                       # removed .env.local; `dede dec` restores them
+dede prune .env.prod   # only this pair (globs work too; naming .env.prod.enc means the same)
+```
+
+| Refused (✗; nothing is deleted) | exit |
+|---|---|
+| edits not encrypted yet, a pulled `.enc` not decrypted yet, both sides changed but mergeable | 1 |
+| the `.enc` not committed, or different from `HEAD` (commit it first) | 1 |
+| the plaintext not gitignored (e.g. a `!.env` rule; run `dede setup`) | 1 |
+| a named file without an `.enc`, a named file that is not there, a file that cannot be read | 1 |
+| the same key changed on both sides, or never synced here and different | 2 |
+| no private key, a wrong key, or a value that does not decrypt | 3 |
+| a malformed `.enc` or plaintext; a named keys file, symlink, or file outside this repository | 4 |
+
+With several refusals the exit code is the highest. Never deleted: `.env.keys` and keys files
+(`.env.keys.<name>`, skipped in default and glob runs), `.enc` files, plaintext without an `.enc`
+twin (such as machine-local `*.local` files), committed plaintext, plaintext that is not gitignored,
+and anything outside the repository the command runs in. A symlinked plaintext file is handled as by every other command:
+skipped in default and glob runs, refused when named, so neither a link nor its target is ever
+deleted. Apart from the deletions prune writes nothing, not even the sync record. `--dry-run` is
+prune's alone: `enc`, `dec` and the other commands that take files refuse it as a file name rather
+than run for real.
 
 ## Keys
 
@@ -227,7 +268,8 @@ plaintext secret that reaches a remote must be rotated.
   and rotate them.
 - dede refuses a plaintext file that is not gitignored, and warns when an `.enc` is gitignored.
 - Plaintext files are kept at mode 0600 (`enc` tightens a group/world-readable one). Symlinked
-  plaintext files (e.g. `.env.local -> .env.dev`) are skipped in default and glob runs and refused when named.
+  plaintext files (e.g. `.env.local -> .env.dev`) are skipped in default and glob runs and refused when
+  named, by `prune` too: it never deletes a link or its target.
 - Windows: CRLF from `core.autocrlf` or an editor is not drift; dede compares and writes LF. File modes
   do not apply (access is by ACL), and `dede keys link` needs Developer Mode for symlinks (or use `-fk`).
 - Exit codes: 0 ok · 1 action needed / blocked · 2 conflict · 3 no key or cannot decrypt · 4 malformed input.
