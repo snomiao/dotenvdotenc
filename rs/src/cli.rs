@@ -67,6 +67,20 @@ fn main(dede: &mut Dede, argv: &[String]) -> Result<i32, HandBack> {
             };
             dede.keys_override = Some(path.clone());
             i += 1;
+        } else if command == Some("enc") && arg == "--confirm-backup" {
+            let value = raw.get(i + 1).map(String::as_str).unwrap_or("");
+            if dede.skip_backup || dede.backup_location.is_some() || !dede::valid_hint(value) {
+                dede.log("dede: provide one public backup location without secrets or use --skip-backup");
+                return Ok(4);
+            }
+            dede.backup_location = Some(crate::js::trim(value).to_string());
+            i += 1;
+        } else if command == Some("enc") && arg == "--skip-backup" {
+            if dede.backup_location.is_some() {
+                dede.log("dede: choose either --confirm-backup or --skip-backup");
+                return Ok(4);
+            }
+            dede.skip_backup = true;
         } else if arg == "--key" {
             let name = raw.get(i + 1).map(String::as_str).unwrap_or("");
             if name.is_empty() || !name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') {
@@ -97,9 +111,8 @@ fn main(dede: &mut Dede, argv: &[String]) -> Result<i32, HandBack> {
     let result: R<()> = (|| {
         match command {
             Some("enc") => {
-                // With a terminal and without -y the TypeScript asks before
-                // it commits. Asking is not ported.
-                if !yes && std::io::stdin().is_terminal() {
+                // TypeScript handles both terminal prompts. -y only answers the commit question.
+                if (!yes || !dede.skip_backup) && std::io::stdin().is_terminal() {
                     return Err(Stop::HandBack);
                 }
                 let pairs = dede.pairs(&args, Mode::Enc)?;

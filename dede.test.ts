@@ -48,6 +48,65 @@ class Repo {
 const vals = (text: string) => scan(text).parsed;
 const body = (enc: string) => enc.slice(enc.indexOf("\n\n") + 2);
 
+describe("private key backup", () => {
+  test("generate first, then confirm an actual backup location and preserve it across edits", () => {
+    const r = new Repo();
+    r.write(".env.dev", "A=one\n");
+    const args = ["enc", "--confirm-backup", "Team vault / dev"];
+    const first = r.dede(args);
+    expect(first.code).toBe(0);
+    expect(first.err).toContain("DOTENV_PRIVATE_KEY_DEV");
+    expect(first.err).toContain("password manager");
+    expect(first.err).toContain("PUBLIC");
+    const keys = r.read(".env.keys");
+    expect(first.err).not.toContain(vals(keys).DOTENV_PRIVATE_KEY_DEV[0]);
+    expect(r.read(".env.dev.enc")).not.toContain("Private key backup:");
+    expect(first.err).toContain("Warning: losing the private key for .env.dev.enc");
+    expect(first.err.indexOf("Warning:")).toBeLessThan(first.err.indexOf("created .env.dev.enc"));
+    expect(r.dede(args).code).toBe(0);
+    expect(r.read(".env.keys")).toBe(keys);
+    r.write(".env.dev", "A=two\n");
+    expect(r.dede(["enc"]).code).toBe(0);
+    expect(r.read(".env.dev.enc")).toContain("#/ Private key backup: Team vault / dev\n");
+    r.rm(".env.dev");
+    expect(r.dede(["dec"]).code).toBe(0);
+    expect(r.read(".env.dev")).toBe("A=two\n");
+    r.rm(".env.keys");
+    expect(r.dede(["keys"]).out).toContain("backup: Team vault / dev");
+  });
+
+  test("skip warns again on edits and a later confirmation leaves ciphertext intact", () => {
+    const r = new Repo();
+    r.write(".env", "A=one\n");
+    const skip = r.dede(["enc", "--skip-backup"]);
+    expect(skip.code).toBe(0);
+    expect(skip.err).toContain("Warning:");
+    const before = r.read(".env.enc");
+    expect(before).not.toContain("Private key backup:");
+    expect(r.dede(["enc"]).code).toBe(0);
+    r.write(".env", "A=two\n");
+    const edit = r.dede(["enc"]);
+    expect(edit.code).toBe(0);
+    expect(edit.err).toContain("--confirm-backup");
+    const changed = r.read(".env.enc");
+    expect(changed).not.toBe(before);
+    expect(r.dede(["enc", "--confirm-backup", "Work vault"]).code).toBe(0);
+    expect(r.read(".env.enc").replace("#/ Private key backup: Work vault\n", "")).toBe(changed);
+  });
+
+  test("rejects ambiguous or unsafe hints before writing or echoing them", () => {
+    const r = new Repo();
+    r.write(".env", "A=one\n");
+    for (const hint of [" ", "bad\nline", "a".repeat(64), "KEY=secret", "--skip-backup"]) {
+      const res = r.dede(["enc", "--confirm-backup", hint]);
+      expect(res.code).toBe(4);
+      expect(res.err).not.toContain("a".repeat(64));
+    }
+    expect(r.dede(["enc", "--confirm-backup", "Vault", "--skip-backup"]).code).toBe(4);
+    expect(r.exists(".env.keys")).toBe(false);
+  });
+});
+
 describe("enc / dec round trip", () => {
   test("first enc creates .enc (dotenvx header) and .env.keys; every value encrypted", () => {
     const r = new Repo();

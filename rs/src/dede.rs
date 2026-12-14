@@ -46,6 +46,8 @@ pub const USAGE: &str = "dede — sync gitignored .env* files with committed dot
                                     (--check: only say whether there is a newer version)
 
   -fk, --env-keys-file <path>       use this keys file instead of ./.env.keys (also DOTENV_KEYS_FILE)
+  --confirm-backup <location>       record a PUBLIC recovery hint after backing up the private key
+  --skip-backup                     proceed without a backup for this run
   --key <NAME>                      encrypt a new .enc with the existing DOTENV_PRIVATE_KEY_<NAME>
                                     (e.g. back up a keys file: dede enc .env.keys.myproj --key ME)
 
@@ -54,6 +56,24 @@ else the key tree: any .env.keys.<name>.enc a held key opens adds the keys insid
 
 pub const TMP: &str = ".env.dede-tmp-";
 const SKIP: [&str; 6] = [".env.keys", ".env.vault", ".env.me", ".env.example", ".env.sample", ".env.template"];
+const HINT: &str = "#/ Private key backup: ";
+
+pub fn valid_hint(value: &str) -> bool {
+    !js::trim(value).is_empty() && !js::trim(value).starts_with('-') && primitives::utf16_len(value) <= 160
+        && !value.contains("://") && !value.chars().any(|c| c.is_control() || matches!(c, '=' | '\u{2028}' | '\u{2029}'))
+        && !value.split(|c: char| !c.is_ascii_hexdigit()).any(|part| part.len() >= 64)
+}
+
+fn stored_hint(text: &str) -> Option<&str> {
+    text.lines().take_while(|line| line.starts_with("#/"))
+        .filter_map(|line| line.strip_prefix(HINT)).find(|value| valid_hint(value))
+}
+
+fn header(pair: &Pair, public: &str, hint: Option<&str>) -> String {
+    let extra = hint.map(|h| format!("{HINT}{h}\n")).unwrap_or_default();
+    format!("{BANNER}\n{extra}DOTENV_PUBLIC_KEY{}=\"{public}\"\n\n", suffix_of(&pair.name))
+}
+
 const BANNER: &str = "#/-------------------[DOTENV_PUBLIC_KEY]--------------------/
 #/            public-key encryption for .env files          /
 #/       [how it works](https://dotenvx.com/encryption)     /
@@ -205,6 +225,8 @@ pub struct Dede {
     pub out: Out,
     pub keys_override: Option<String>,
     pub key_choice: Option<String>,
+    pub backup_location: Option<String>,
+    pub skip_backup: bool,
     pub written: Vec<String>,
     pub quiet: bool,
     trees: HashMap<String, Rc<Tree>>,
@@ -408,7 +430,7 @@ fn state_entry(all: &Object<Json>, key: &str) -> R<Option<SyncState>> {
 
 impl Dede {
     pub fn new(env: Env, cwd: String, out: Out) -> Dede {
-        Dede { env, cwd, out, keys_override: None, key_choice: None, written: Vec::new(), quiet: false, trees: HashMap::new() }
+        Dede { env, cwd, out, keys_override: None, key_choice: None, backup_location: None, skip_backup: false, written: Vec::new(), quiet: false, trees: HashMap::new() }
     }
 
     /// `console.error(message)`
@@ -621,7 +643,7 @@ impl Dede {
     /// Existing key for a new .enc (env, the keys file or the key tree, by
     /// dotenvx name), else a fresh one saved to the keys file. Returns
     /// (public key, private key).
-    fn obtain_key(&mut self, pair: &Pair) -> R<(String, String)> {
+    fn obtain_key(&mut self, pair: &Pair) -> R<(String, String, bool)> {
         let dir = dirname(&pair.plain).to_string();
         let keys_path = self.keys_file_for(&dir);
         if let Some(choice) = self.key_choice.clone() {
@@ -629,12 +651,12 @@ impl Dede {
             if chosen.is_empty() {
                 return die(format!("--key {choice}: DOTENV_PRIVATE_KEY_{choice} not found in the environment, {} or its key tree", self.rel(&keys_path)), 3);
             }
-            return Ok((primitives::derive(&chosen)?, chosen));
+            return Ok((primitives::derive(&chosen)?, chosen, false));
         }
         let key_name = format!("DOTENV_PRIVATE_KEY{}", suffix_of(&pair.name));
         let existing = self.key_by_name(&key_name, &dir)?;
         if !existing.is_empty() {
-            return Ok((primitives::derive(&existing)?, existing));
+            return Ok((primitives::derive(&existing)?, existing, false));
         }
         self.assert_keys_file_safe(&keys_path)?;
         let (public, private) = primitives::new_keypair();
@@ -645,7 +667,23 @@ impl Dede {
         self.write_atomic(&target, &text, 0o600)?;
         let message = format!("new key {key_name} saved to {} — back it up (password manager); teammates need it to decrypt", self.rel(&keys_path));
         self.log(&message);
-        Ok((public, private))
+        Ok((public, private, true))
+    }
+
+    fn backup_hint(&mut self, pair: &Pair, previous: Option<&str>, generated: bool) -> R<Option<String>> {
+        if !generated && self.backup_location.is_some() {
+            return Ok(self.backup_location.clone());
+        }
+        if let Some(value) = previous {
+            return Ok(Some(value.to_string()));
+        }
+        self.log(&format!("Warning: losing the private key for {} makes its values unrecoverable. Save a separate copy in a password manager.", self.rel(&pair.enc)));
+        if self.skip_backup {
+            return Ok(None);
+        }
+        self.log("After backing it up, rerun with --confirm-backup \"Team vault / project key\". The location is PUBLIC. Never enter a secret.");
+        // The CLI hands terminal prompts back to TypeScript. Scripts only get the warning.
+        Ok(None)
     }
 
     // ───────────────────────── file format ─────────────────────────
@@ -1024,7 +1062,7 @@ impl Dede {
         Ok(view)
     }
 
-    fn build_enc(&self, pair: &Pair, public: &str, private: &str, raw: &str, c: &str, old: Option<&(Values, Values)>) -> R<String> {
+    fn build_enc(&self, pair: &Pair, public: &str, private: &str, raw: &str, c: &str, hint: Option<&str>, old: Option<&(Values, Values)>) -> R<String> {
         let p = js::lf(raw);
         let vals = self.values(&p, &pair.plain)?;
         let mut ciphertexts = Values::new();
@@ -1051,7 +1089,7 @@ impl Dede {
         if Self::rewrite(&body, &self.decrypt_all(&body, private, &pair.enc)?.0)? != c {
             return die(format!("{}: formatting does not survive encryption; quote the value with \"…\"", self.rel(&pair.plain)), 4);
         }
-        Ok(format!("{BANNER}\nDOTENV_PUBLIC_KEY{}=\"{public}\"\n\n{body}", suffix_of(&pair.name)))
+        Ok(header(pair, public, hint) + &body)
     }
 
     /// Reads what `enc` (`encrypting`) or `dec` is going to read for this
@@ -1188,8 +1226,9 @@ impl Dede {
         };
         let c = view.c.clone().expect("set with the plaintext");
         let Some(e) = view.e.clone() else {
-            let (public, private) = self.obtain_key(pair)?;
-            let text = self.build_enc(pair, &public, &private, &p, &c, None)?;
+            let (public, private, generated) = self.obtain_key(pair)?;
+            let hint = self.backup_hint(pair, None, generated)?;
+            let text = self.build_enc(pair, &public, &private, &p, &c, hint.as_deref(), None)?;
             self.write_atomic(&pair.enc, &text, 0o644)?;
             self.save_state(pair, &p, &text)?;
             self.written.push(pair.enc.clone());
@@ -1206,7 +1245,17 @@ impl Dede {
                 return die(format!("{} is encrypted with another key; --key only chooses the key for a new .enc", self.rel(&pair.enc)), 4);
             }
         }
+        let previous = stored_hint(&e);
         if c == d {
+            if let Some(hint) = self.backup_location.as_deref().filter(|s| Some(*s) != previous) {
+                let (_, body, _) = self.split_enc(&js::lf(&e), &pair.enc)?;
+                let updated = header(pair, &public, Some(hint)) + &body;
+                self.write_atomic(&pair.enc, &updated, 0o644)?;
+                self.save_state(pair, &p, &updated)?;
+                self.written.push(pair.enc.clone());
+                self.log(&format!("updated backup hint for {}", self.rel(&pair.enc)));
+                return Ok(());
+            }
             self.save_state(pair, &p, &e)?;
             let message = format!("{}: in sync", self.rel(&pair.enc));
             self.log(&message);
@@ -1230,12 +1279,15 @@ impl Dede {
                     return self.merge_conflict(pair, &merge.conflicts);
                 }
                 text = merge.text.clone().expect("a merge without conflicts has a text");
-                self.write_atomic(&pair.plain, &text, 0o600)?;
                 note = format!("{}: {}; wrote both files", self.rel(&pair.enc), merged_note(&merge));
             }
         }
         let normalized = Self::rewrite(&text, &self.values(&text, &pair.plain)?)?;
-        let built = self.build_enc(pair, &public, &private, &text, &normalized, view.old.as_ref())?;
+        let hint = self.backup_hint(pair, previous, false)?;
+        let built = self.build_enc(pair, &public, &private, &text, &normalized, hint.as_deref(), view.old.as_ref())?;
+        if !force && drifted == Drift::Both {
+            self.write_atomic(&pair.plain, &text, 0o600)?;
+        }
         self.write_atomic(&pair.enc, &built, 0o644)?;
         self.save_state(pair, &text, &built)?;
         self.written.push(pair.enc.clone());
@@ -1558,16 +1610,22 @@ impl Dede {
             let Some(e) = self.read(&pair.enc)? else { continue };
             let (public, _, _) = self.split_enc(&e, &pair.enc)?;
             let from = self.tree_for(dirname(&pair.plain))?.from.get(&public).cloned();
-            if from.is_none() {
+            let missing = from.is_none();
+            if missing {
                 ok = false;
             }
-            let line = format!(
+            let mut line = format!(
                 "{} {}  {}…  {}",
                 if from.is_some() { "✓" } else { "✗" },
                 self.rel(&pair.enc),
                 &public[..10],
                 from.unwrap_or_else(|| format!("missing (DOTENV_PRIVATE_KEY{})", suffix_of(&pair.name)))
             );
+            if missing {
+                if let Some(hint) = stored_hint(&e) {
+                    line.push_str(&format!("  backup: {hint}"));
+                }
+            }
             self.out.log(&line);
         }
         Ok(ok)
@@ -1709,6 +1767,15 @@ fn utf16_units(text: &str) -> std::borrow::Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_hints_are_public_header_labels_only() {
+        assert_eq!(stored_hint("#/ banner\r\n#/ Private key backup: Work vault\r\nDOTENV_PUBLIC_KEY=x"), Some("Work vault"));
+        assert_eq!(stored_hint("DOTENV_PUBLIC_KEY=x\n#/ Private key backup: body"), None);
+        assert!(!valid_hint(&"a".repeat(64)));
+        assert!(!valid_hint("one\nsecond line"));
+        assert!(!valid_hint("KEY=value"));
+    }
 
     #[test]
     fn names() {
