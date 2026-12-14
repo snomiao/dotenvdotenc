@@ -29,6 +29,8 @@ const USAGE = `dede — sync gitignored .env* files with committed dotenvx-encry
                                     (--check: only say whether there is a newer version)
 
   -fk, --env-keys-file <path>       use this keys file instead of ./.env.keys (also DOTENV_KEYS_FILE)
+  --confirm-backup <location>       record a PUBLIC recovery hint after backing up the private key
+  --skip-backup                     proceed without a backup for this run
   --key <NAME>                      encrypt a new .enc with the existing DOTENV_PRIVATE_KEY_<NAME>
                                     (e.g. back up a keys file: dede enc .env.keys.myproj --key ME)
 
@@ -168,6 +170,35 @@ function assertKeysFileSafe(path: string): void {
 
 // `--key NAME`: the key a new .enc is encrypted with, instead of the one named after the file.
 let keyChoice: string | undefined;
+let backupLocation: string | undefined;
+let skipBackup = false;
+
+// Older readers also exclude #/ banner lines from the plaintext.
+const HINT = "#/ Private key backup: ";
+function validHint(value: string): boolean {
+  return !!value.trim() && !value.trim().startsWith("-") && value.length <= 160 &&
+    !/[\x00-\x1f\x7f-\x9f\u2028\u2029=]|[0-9a-f]{64}|:\/\//i.test(value);
+}
+
+function storedHint(text: string): string | undefined {
+  for (const line of lf(text).split("\n")) {
+    if (!line.startsWith("#/")) break;
+    if (line.startsWith(HINT)) {
+      const value = line.slice(HINT.length);
+      if (validHint(value)) return value;
+    }
+  }
+}
+
+function backupHint(pair: Pair, previous?: string, generated = false): string | undefined {
+  if (!generated && backupLocation) return backupLocation;
+  if (previous) return previous;
+  log("Warning: losing the private key for " + rel(pair.enc) + " makes its values unrecoverable. Save a separate copy in a password manager.");
+  if (skipBackup) return;
+  log('After backing it up, rerun with --confirm-backup "Team vault / project key". The location is PUBLIC. Never enter a secret.');
+  if (process.stdin.isTTY && !confirm("Continue without recording a backup this time?"))
+    die("stopped before encryption. Back up the key and rerun with --confirm-backup, or use --skip-backup", 1);
+}
 // .enc files this run wrote, offered for commit after `dede enc`.
 let written: string[] = [];
 
@@ -178,7 +209,7 @@ function keyByName(keyName: string, dir: string): string {
 }
 
 // Existing key for a new .enc (env, the keys file or the key tree, by dotenvx name), else a fresh one saved to the keys file.
-function obtainKey(pair: Pair): { publicKey: string; privateKey: string } {
+function obtainKey(pair: Pair): { publicKey: string; privateKey: string; generated?: boolean } {
   const keysPath = keysFileFor(dirname(pair.plain));
   if (keyChoice) {
     const chosen = keyByName(`DOTENV_PRIVATE_KEY_${keyChoice}`, dirname(pair.plain));
@@ -195,7 +226,7 @@ function obtainKey(pair: Pair): { publicKey: string; privateKey: string } {
   const target = isSymlink(keysPath) ? realpathSync(keysPath) : keysPath;
   writeAtomic(target, `${prev}${prev.endsWith("\n") ? "" : "\n"}\n# ${pair.name}\n${keyName}=${kp.privateKey}\n`, 0o600);
   log(`new key ${keyName} saved to ${rel(keysPath)} — back it up (password manager); teammates need it to decrypt`);
-  return kp;
+  return { ...kp, generated: true };
 }
 
 // ---------- file format ----------
@@ -211,7 +242,7 @@ function splitEnc(text: string, file: string): { publicKey: string; body: string
   return { publicKey: m![1], body: lines.slice(i).join("\n"), offset: i };
 }
 
-const header = (name: string, publicKey: string) => `${BANNER.join("\n")}\nDOTENV_PUBLIC_KEY${suffixOf(name)}="${publicKey}"\n\n`;
+const header = (name: string, publicKey: string, hint?: string) => `${BANNER.join("\n")}\n${hint ? HINT + hint + "\n" : ""}DOTENV_PUBLIC_KEY${suffixOf(name)}="${publicKey}"\n\n`;
 
 // Keys files (.env.keys, .env.keys.<name>) may hold private keys, e.g. to back one up as .env.keys.<name>.enc.
 const isKeysName = (name: string) => name === ".env.keys" || name.startsWith(".env.keys.");
@@ -465,7 +496,7 @@ function view(pair: Pair, needKey: boolean): View {
   return v;
 }
 
-function buildEnc(pair: Pair, pub: string, priv: string, raw: string, C: string, old?: View["old"]): string {
+function buildEnc(pair: Pair, pub: string, priv: string, raw: string, C: string, hint: string | undefined, old?: View["old"]): string {
   const P = lf(raw);
   const vals = values(P, pair.plain);
   const cts: Values = {};
@@ -474,7 +505,7 @@ function buildEnc(pair: Pair, pub: string, priv: string, raw: string, C: string,
   const body = rewrite(P, cts);
   assertSealed(body, pair.enc);
   if (rewrite(body, decryptAll(body, priv, pair.enc).plain) !== C) die(`${rel(pair.plain)}: formatting does not survive encryption; quote the value with "…"`, 4);
-  return header(pair.name, pub) + body;
+  return header(pair.name, pub, hint) + body;
 }
 
 type Drift = "enc-changed" | "plain-changed" | "both" | "unknown" | "neither";
@@ -499,7 +530,7 @@ function enc(pair: Pair, force: boolean): void {
   if (v.P === undefined) die(`${rel(pair.plain)} not found${v.E !== undefined ? "; run `dede dec`" : ""}`);
   if (v.E === undefined) {
     const kp = obtainKey(pair);
-    const text = buildEnc(pair, kp.publicKey, kp.privateKey, v.P!, v.C!);
+    const text = buildEnc(pair, kp.publicKey, kp.privateKey, v.P!, v.C!, backupHint(pair, undefined, kp.generated));
     writeAtomic(pair.enc, text, 0o644);
     saveState(pair, v.P!, text);
     written.push(pair.enc);
@@ -509,13 +540,22 @@ function enc(pair: Pair, force: boolean): void {
     const chosen = keyByName(`DOTENV_PRIVATE_KEY_${keyChoice}`, dirname(pair.plain));
     if (chosen && keypair(chosen).publicKey !== v.pub) die(`${rel(pair.enc)} is encrypted with another key; --key only chooses the key for a new .enc`, 4);
   }
+  const previous = storedHint(v.E);
   if (v.C === v.D) {
+    if (backupLocation && backupLocation !== previous) {
+      const text = header(pair.name, v.pub!, backupLocation) + splitEnc(lf(v.E), pair.enc).body;
+      writeAtomic(pair.enc, text, 0o644);
+      saveState(pair, v.P!, text);
+      written.push(pair.enc);
+      return log("updated backup hint for " + rel(pair.enc));
+    }
     saveState(pair, v.P!, v.E);
     return log(`${rel(pair.enc)}: in sync`);
   }
   const st = lastSync(pair);
   const d = drift(st, v.P!, v.E);
   let P = lf(v.P!);
+  let merged = false;
   let note = `encrypted ${rel(pair.plain)} → ${rel(pair.enc)}`;
   if (!force) {
     if (d === "unknown") noRecord(pair, v);
@@ -524,11 +564,12 @@ function enc(pair: Pair, force: boolean): void {
       const m = merge3(pair, v.P!, v.D!, st);
       if (m.conflicts.length) mergeConflict(pair, m.conflicts);
       P = m.text!;
-      writeAtomic(pair.plain, P, 0o600);
+      merged = true;
       note = `${rel(pair.enc)}: ${mergedNote(m)}; wrote both files`;
     }
   }
-  const text = buildEnc(pair, v.pub!, v.priv!, P, rewrite(P, values(P, pair.plain)), v.old);
+  const text = buildEnc(pair, v.pub!, v.priv!, P, rewrite(P, values(P, pair.plain)), backupHint(pair, previous), v.old);
+  if (merged) writeAtomic(pair.plain, P, 0o600);
   writeAtomic(pair.enc, text, 0o644);
   saveState(pair, P, text);
   written.push(pair.enc);
@@ -846,7 +887,7 @@ function health(ps: Pair[], all: boolean): boolean {
   return n.overdue === 0;
 }
 
-// Prints public-key prefixes and file names only, never a private key.
+// Include a public recovery hint when the key is missing.
 function keysStatus(ps: Pair[]): boolean {
   let ok = true;
   for (const p of ps) {
@@ -855,7 +896,8 @@ function keysStatus(ps: Pair[]): boolean {
     const { publicKey } = splitEnc(E, p.enc);
     const from = treeFor(dirname(p.plain)).from[publicKey];
     if (!from) ok = false;
-    console.log(`${from ? "✓" : "✗"} ${rel(p.enc)}  ${publicKey.slice(0, 10)}…  ${from ?? `missing (DOTENV_PRIVATE_KEY${suffixOf(p.name)})`}`);
+    const hint = !from && storedHint(E);
+    console.log(`${from ? "✓" : "✗"} ${rel(p.enc)}  ${publicKey.slice(0, 10)}…  ${from ?? `missing (DOTENV_PRIVATE_KEY${suffixOf(p.name)})`}${hint ? "  backup: " + hint : ""}`);
   }
   return ok;
 }
@@ -992,12 +1034,21 @@ export function main(argv: string[]): number {
   const rest: string[] = [];
   keysOverride = process.env.DOTENV_KEYS_FILE || undefined;
   keyChoice = undefined;
+  backupLocation = undefined;
+  skipBackup = false;
   written = [];
   for (let i = 0; i < raw.length; i++) {
     const a = raw[i];
     if (a === "-fk" || a === "--env-keys-file") {
       if (raw[i + 1] === undefined) return log(`dede: ${a} needs a path`), 4;
       keysOverride = raw[++i];
+    } else if (cmd === "enc" && a === "--confirm-backup") {
+      const value = raw[++i] ?? "";
+      if (skipBackup || backupLocation || !validHint(value)) return log("dede: provide one public backup location without secrets or use --skip-backup"), 4;
+      backupLocation = value.trim();
+    } else if (cmd === "enc" && a === "--skip-backup") {
+      if (backupLocation) return log("dede: choose either --confirm-backup or --skip-backup"), 4;
+      skipBackup = true;
     } else if (a === "--key") {
       if (!/^[A-Z0-9_]+$/.test(raw[i + 1] ?? "")) return log("dede: --key needs a NAME like TAKU (for DOTENV_PRIVATE_KEY_TAKU)"), 4;
       keyChoice = raw[++i];

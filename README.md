@@ -12,6 +12,8 @@ commit are the same file. `dede` keeps them apart:
 ```
 
 ```sh
+dede enc .env.local  # first run creates a key and warns before encrypting
+dede enc .env.local --confirm-backup "Team vault / project key"  # after saving a separate copy
 dede enc          # .env* → .env*.enc   (after you edit), then asks to commit them
 dede enc -y       # same, and commits without asking
 dede dec          # .env*.enc → .env*   (after you pull)
@@ -101,6 +103,26 @@ dotenvx's convention, nothing new:
 - The first `dede enc` of a file reuses an existing key by that name, or generates one and appends it
   to `.env.keys` (mode 0600). **Back it up in the password manager** — it is the only copy, and
   teammates need it to run `dede dec`.
+
+### Back up the private key before encrypting
+
+On the first run, `dede enc .env.local` can generate `DOTENV_PRIVATE_KEY_LOCAL` in
+`.env.keys`. A local file can disappear with your checkout or disk. Save that entry in
+a password manager or another secure location you can recover independently. If all
+copies of the key are lost, the encrypted values cannot be recovered.
+
+- After saving the key, run `dede enc .env.local --confirm-backup "Team vault / project key"`.
+  The location is **public**. Use a short label that is safe to commit. Never enter a key,
+  password, or recovery code. This records your confirmation, without verifying the backup.
+- To continue without a backup, answer yes to the warning or pass `--skip-backup` for that run.
+  Without a terminal, the warning goes to stderr and encryption continues. `-y` only confirms a Git commit.
+  A key generated during this run cannot be confirmed in advance.
+- Each selected file gets the same label. Select files separately if locations differ.
+  The `#/ Private key backup: Team vault / project key` comment stays in the encrypted
+  header across edits. `dede keys` shows it when the key is missing. Repeat the confirmation
+  to change a label without re-encrypting unchanged values.
+- Existing files without hints still decrypt. Unchanged files need no action. The next
+  edit warns again if the backup was skipped.
 
 ### Several checkouts of one repo (worktrees, submodules)
 
